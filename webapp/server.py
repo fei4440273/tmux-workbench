@@ -1,7 +1,8 @@
-"""Single-user web front end for the private tmux instances in this installation."""
+"""Web gateway and isolated tmux workspace worker."""
 
 import asyncio
 import codecs
+from contextlib import asynccontextmanager, contextmanager
 import fcntl
 import getpass
 import hashlib
@@ -14,6 +15,7 @@ import re
 import secrets
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -22,7 +24,10 @@ import time
 
 WEB = Path(__file__).resolve().parent
 BASE = WEB.parent
+sys.path.insert(0, str(WEB))
 sys.path.insert(0, str(WEB / "vendor"))
+from accounts import Accounts
+from workspaces import Workspaces, WorkspaceError
 import tornado.web as web
 from tornado.websocket import WebSocketHandler, WebSocketClosedError
 
@@ -35,9 +40,15 @@ STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
 PASSWD = STATE / "password.json"
 PID = STATE / "server.json"
 BOUND = STATE / "project"
+ARIS_META = STATE / "aris.json"
+SHELL_ROLES = ("main", "engineer", "writer")
 LOG = STATE / "web.log"
 COOKIE = "wb_" + KEY
-ADMIN = dict(id=1, username="admin", role="admin", status="active")
+DB = None
+SPACES = None
+ACCOUNT_LOCK = asyncio.Lock()
+HASH_LIMIT = asyncio.Semaphore(2)
+DUMMY = dict(salt=secrets.token_hex(24), digest="0" * 64)
 ACCOUNT = getpass.getuser()
 HOST = socket.gethostname()
 TARGET = dict(id="local", label=f"{ACCOUNT}@{HOST}")
@@ -72,6 +83,8 @@ ENV.update(
     TMUXX_WORKBENCH_SESSION=GROUP,
     TMUXX_WORKBENCH_STATE=str(BOUND),
 )
+if os.getenv("WB_WORKER") == "1":
+    ENV.update(CUDA_HOME="/usr/local/cuda-12.4", LD_LIBRARY_PATH="/usr/local/cuda-12.4/lib64")
 if not (Path(ENV.get("XDG_CONFIG_HOME") or HOME / ".config") / "herdr/config.toml").exists():
     ENV.setdefault("HERDR_CONFIG_PATH", str(BASE / "config/herdr.toml"))
 PORT = int(os.getenv("WB_PORT", "47474"))
@@ -82,8 +95,8 @@ if ORIGIN and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?", ORIGIN):
     sys.exit("WB_ORIGIN 须为 https://域名 或 https://域名:端口")
 LOGINS = {}
 CLIENTS = set()
-FAILED = []
-LOCK = asyncio.Lock()
+ATTEMPTS = {}
+REGISTRATIONS = []
 
 
 def save(path, value):
@@ -101,11 +114,6 @@ def hash_password(password, salt):
 def set_password(password):
     salt = secrets.token_hex(24)
     save(PASSWD, dict(salt=salt, digest=hash_password(password, salt)))
-
-
-def matches(password):
-    entry = json.loads(PASSWD.read_text())
-    return hmac.compare_digest(hash_password(password, entry["salt"]), entry["digest"])
 
 
 def reset():
@@ -176,18 +184,19 @@ async def command(*args, check=True, env=ENV, timeout=10):
 
 
 async def sessions():
-    fmt = "#{session_id}\t#{pid}\t#{session_created}\t#{session_windows}\t#{session_attached}\t#{session_name}"
+    fmt = "#{session_id}\t#{pid}\t#{session_created}\t#{session_windows}\t#{session_attached}\t#{session_name}\t#{pane_current_path}"
     out = await command(*TMUX, "list-sessions", "-F", fmt, check=False)
     rows = []
     for line in (out or "").splitlines():
-        parts = line.split("\t", 5)
-        if len(parts) == 6:
-            sid, pid, created, windows, attached, name = parts
+        parts = line.split("\t", 6)
+        if len(parts) == 7 and re.fullmatch(r"\$[0-9]+", parts[0]) and all(n.isdecimal() for n in parts[1:5]):
+            sid, pid, created, windows, attached, name, cwd = parts
             rows.append(
                 dict(
                     id=sid,
                     key=f"{pid}:{sid}:{created}",
                     name=name,
+                    cwd=cwd,
                     windows=int(windows),
                     attached=int(attached),
                     created=int(created),
@@ -202,44 +211,153 @@ async def session_by_id(sid):
     return item
 
 
-def project():
-    if BOUND.is_file():
-        path = Path(BOUND.read_text()).resolve()
-        if path.is_relative_to(ROOT) and path.is_dir():
+def directory_path(raw, *, browse=False):
+    require(isinstance(raw, str) and (browse or raw), "请选择项目目录")
+    path = Path(raw)
+    if browse and not path.is_absolute():
+        path = ROOT / path
+    require(path.is_relative_to(ROOT) and not any(
+        p.startswith(".") or not p.isprintable() for p in path.relative_to(ROOT).parts
+    ), "只能选择当前工作区内的非隐藏目录")
+    require(browse or path != ROOT, "请选择或新建独立的项目子目录")
+    return path
+
+
+@contextmanager
+def open_directory(path):
+    """Walk without following symlinks, including during mkdir and preview."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(ROOT, flags)
+        try:
+            for part in path.relative_to(ROOT).parts:
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            yield fd
+        finally:
+            os.close(fd)
+    except FileExistsError as exc:
+        raise web.HTTPError(409, reason="同名文件或目录已存在") from exc
+    except FileNotFoundError as exc:
+        raise web.HTTPError(404, reason="目录或文件已不存在") from exc
+    except OSError as exc:
+        raise web.HTTPError(400, reason="无法访问该路径，请检查权限并避开符号链接") from exc
+
+
+def directories(raw):
+    path = directory_path(raw, browse=True)
+    with open_directory(path) as fd, os.scandir(fd) as items:
+        names = []
+        for entry in items:
+            name = entry.name
+            if not name.startswith(".") and name.isprintable() and entry.is_dir(follow_symlinks=False):
+                names.append(name)
+                if len(names) > 500:
+                    break
+    return dict(root=str(ROOT), path=str(path), parent=str(path.parent) if path != ROOT else None,
+                directories=[dict(name=n, path=str(path / n)) for n in sorted(names[:500], key=str.casefold)],
+                truncated=len(names) > 500)
+
+
+def create_directory(body):
+    parent = body.get("parent")
+    require(isinstance(parent, str) and Path(parent).is_absolute(), "请选择上级目录")
+    path = directory_path(parent, browse=True)
+    name = body.get("name")
+    require(isinstance(name, str) and name and name == name.strip() and name.isprintable()
+            and not name.startswith(".") and "/" not in name and "\\" not in name
+            and len(name.encode()) <= 255, "请输入非隐藏的单级目录名，不含斜杠或首尾空格")
+    with open_directory(path) as fd:
+        os.mkdir(name, 0o700, dir_fd=fd)
+    return directories(str(path / name))
+
+
+def existing_project(raw):
+    try:
+        path = directory_path(raw)
+        with open_directory(path):
             return path
-    return None
+    except web.HTTPError:
+        return None
 
 
-def binding(path):
-    if path:
-        meta = (path / ".aris/workbench/launch.json").resolve()
-        if meta.is_relative_to(path) and meta.is_file():
-            try:
+def project():
+    try:
+        return existing_project(BOUND.read_text())
+    except (OSError, UnicodeError):
+        return None
+
+
+def binding(path, *, check=False):
+    if not path:
+        return {}
+    try:
+        meta = path / ".aris/workbench/launch.json"
+        if meta.resolve() == meta and not meta.is_symlink():
+            if not meta.exists():
+                return {}
+            if meta.is_file():
                 info = json.loads(meta.read_text())
-                if info.get("session") == GROUP:
+                if (isinstance(info, dict) and info.get("session") == GROUP
+                        and info.get("project", str(path)) == str(path)
+                        and info.get("host", "herdr") == "herdr"
+                        and isinstance(info.get("roles", {}), dict)):
                     return info
-            except (OSError, ValueError, AttributeError):
-                pass
+    except (OSError, RuntimeError, ValueError):
+        pass
+    require(not check, "此项目的工作台记录无效或已绑定到其他会话，请先核对原项目", 409)
     return {}
 
 
+@asynccontextmanager
+async def aris_lock():
+    # Each workspace RPC runs in a new process. Never block the gateway event loop.
+    with (STATE / "aris.lock").open("a") as lock:
+        deadline = time.monotonic() + 12
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < deadline, "工作台正在切换，请稍后重试", 409)
+                await asyncio.sleep(0.03)
+        yield
+
+
+async def aris_running():
+    return bool(await command(*ARIS, "list-sessions", "-F", "#{session_name}", check=False))
+
+
 async def aris_state():
+    running = await aris_running()
     path = project()
-    names = (
-        await command(*ARIS, "list-sessions", "-F", "#{session_name}", check=False) or ""
-    ).splitlines()
-    roles = {k: dict(harness=v.get("harness")) for k, v in binding(path).get("roles", {}).items()}
+    try:
+        meta = json.loads(ARIS_META.read_text())
+    except (OSError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    recent = [str(path)] if path else []
+    history = meta.get("recent")
+    if isinstance(history, list):
+        for item in history[:10]:
+            if item not in recent and existing_project(item):
+                recent.append(item)
+    mode = ("shell" if meta.get("mode") == "shell" else "wizard") if running else None
+    active = path if running else None
+    info = binding(active)
+    roles = {k: dict(harness=v.get("harness")) for k, v in info.get("roles", {}).items()
+             if k in SHELL_ROLES and isinstance(v, dict)}
     return dict(
-        enabled=True,
-        native=True,
-        running=bool(names),
-        roles=roles,
-        workspace=dict(account=ACCOUNT, host=HOST, path=str(path or ROOT)),
+        enabled=True, native=mode != "shell", running=running, mode=mode, bound=bool(active),
+        configured=bool(info), roles=roles, recent=recent[:10],
+        workspace=dict(account=ACCOUNT, host=HOST, root=str(ROOT), path=str(active or ROOT)),
     )
 
 
-async def aris_session(role):
-    require(role in ("main", "engineer", "writer", "superaris"))
+async def aris_session(role, path):
+    require(role in (*SHELL_ROLES, "superaris"))
     if await command(*ARIS, "has-session", "-t", "=" + role, check=False) is not None:
         return
     args = [
@@ -249,7 +367,7 @@ async def aris_session(role):
         "-s",
         role,
         "-c",
-        str(project() or ROOT),
+        str(path or ROOT).replace("#", "##"),
         "-x",
         "140",
         "-y",
@@ -257,68 +375,109 @@ async def aris_session(role):
     ]
     if role == "superaris":
         args += [sys.executable, "-B", str(BASE / "integration/host-wizard.py")]
+        if path:
+            args.append("--selected")
     await command(*args, env=dict(ENV, PYTHONPATH=str(TOOLS / "python")))
 
 
-async def aris_action(action):
-    async with LOCK:
+async def attach_aris(role):
+    async with aris_lock():
+        state = await aris_state()
+        require(state["running"], "请先打开项目", 409)
+        require(role != "superaris" or state["native"], "当前工作台处于终端模式", 409)
+        require(state["bound"] or role == "superaris", "请先选择项目", 409)
+        path = Path(state["workspace"]["path"]) if state["bound"] else None
+        await aris_session(role, path)
+
+
+async def aris_action(action, body):
+    async with aris_lock():
+        state = await aris_state()
+        recent = state["recent"]
         if action == "start":
-            await aris_session("superaris")
+            mode = body.get("mode", "wizard")
+            require(mode in ("shell", "wizard"), "请选择有效的启动方式")
+            path = directory_path(body.get("path")) if body else None
+            if path:
+                with open_directory(path):
+                    if mode == "wizard":
+                        binding(path, check=True)
+            if state["running"]:
+                require(mode == state["mode"] and (not path or str(path) == state["workspace"]["path"]),
+                        "请先停止当前工作台，再切换项目或模式", 409)
+                return state
+            if path:
+                BOUND.write_text(str(path))
+                recent = [str(path)] + [p for p in recent if p != str(path)]
+            else:
+                BOUND.unlink(missing_ok=True)
+            save(ARIS_META, dict(mode=mode, recent=recent[:10]))
+            try:
+                for role in SHELL_ROLES if mode == "shell" else ("superaris",):
+                    await aris_session(role, path)
+            except BaseException:
+                await command(*ARIS, "kill-server", check=False)
+                BOUND.unlink(missing_ok=True)
+                raise
         elif action == "stop":
-            await command(*ARIS, "kill-server", check=False)
-            path = project()
-            if binding(path):
-                await command(
-                    str(TOOLS / "bin/superaris"), "receiver", str(path), "--action", "stop", check=False
-                )
-            await command(str(TOOLS / "bin/herdr"), "--session", GROUP, "server", "stop", check=False)
+            if state["running"]:
+                await command(*ARIS, "kill-server", check=False)
+            if state["mode"] == "wizard":
+                path = project()
+                if binding(path):
+                    await command(
+                        str(TOOLS / "bin/superaris"), "receiver", str(path), "--action", "stop", check=False
+                    )
+                await command(str(TOOLS / "bin/herdr"), "--session", GROUP, "server", "stop", check=False)
+            save(ARIS_META, dict(mode=None, recent=recent))
             BOUND.unlink(missing_ok=True)
         else:
             raise web.HTTPError(404)
         return await aris_state()
 
 
+PREVIEW_TYPES = {".txt", ".md", ".json", ".csv", ".tex", ".log", ".py", ".html",
+                 ".yaml", ".yml", ".tsv", ".rst"}
+
+
 def files(path):
     if not path or path in (HOME, BASE, Path("/")):
         return {}
     result = {}
-    for index, (current, dirs, names) in enumerate(os.walk(path)):
-        if index >= 150:
-            break
-        parent = Path(current)
-        depth = len(parent.relative_to(path).parts)
-        dirs[:] = sorted(
-            d
-            for d in dirs
-            if not d.startswith(".") and d not in ("node_modules", "__pycache__", "venv") and depth < 4
-        )[:24]
-        for name in sorted(names):
-            item = parent / name
-            if (
-                name.startswith(".")
-                or item.is_symlink()
-                or item.suffix.lower()
-                not in {
-                    ".txt",
-                    ".md",
-                    ".json",
-                    ".csv",
-                    ".tex",
-                    ".log",
-                    ".py",
-                    ".html",
-                    ".yaml",
-                    ".yml",
-                    ".tsv",
-                    ".rst",
-                }
-            ):
-                continue
-            if item.is_file() and item.resolve().is_relative_to(path):
-                result[str(item.relative_to(path))] = item
-            if len(result) >= 250:
-                return result
+    with open_directory(path) as root_fd:
+        walk = os.fwalk(".", dir_fd=root_fd, follow_symlinks=False)
+        for index, (current, dirs, names, fd) in enumerate(walk):
+            if index >= 150:
+                break
+            parent = Path(current)
+            dirs[:] = sorted(
+                d for d in dirs if not d.startswith(".") and d.isprintable()
+                and d not in ("node_modules", "__pycache__", "venv") and len(parent.parts) < 4
+            )[:24]
+            for name in sorted(names):
+                item = parent / name
+                if name.startswith(".") or not name.isprintable() or item.suffix.lower() not in PREVIEW_TYPES:
+                    continue
+                try:
+                    if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        result[str(item)] = path / item
+                except OSError:
+                    continue  # The file may have changed since fwalk.
+                if len(result) >= 250:
+                    return result
     return result
+
+
+def preview(path, name):
+    item = files(path).get(name)
+    require(item, "文件已变化", 404)
+    with open_directory(item.parent) as parent:
+        fd = os.open(item.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            require(stat.S_ISREG(os.fstat(fd).st_mode), "文件已变化", 404)
+            raw = stream.read(65537)
+    return dict(text=raw[:65536].decode(errors="replace"), truncated=len(raw) > 65536,
+                absolutePath=str(item))
 
 
 class Base(web.RequestHandler):
@@ -354,12 +513,6 @@ class Static(Base):
             )
         )
         content = path.read_bytes()
-        if name == "style.css":
-            content += b"\n.switch-auth,#users-button{display:none!important}\n"
-        if name == "":
-            content = content.replace(
-                "仅限已获授权的用户访问".encode(), "单机版 · 使用启动时生成的管理员账号".encode()
-            )
         self.set_header(
             "Content-Type",
             {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}[path.suffix]
@@ -368,8 +521,92 @@ class Static(Base):
         self.finish(content)
 
 
+def require_runtime():
+    require(SPACES is not None, "当前未启用多用户工作区", 503)
+
+
+def revoke_user(uid):
+    for token, entry in list(LOGINS.items()):
+        if entry[2] == uid:
+            revoke(token)
+
+
+async def credential(password, current=None):
+    require(isinstance(password, str) and len(password) <= 512
+            and not re.search(r"[\ud800-\udfff]", password), "密码格式无效")
+    if current is None:
+        require(12 <= len(password) <= 128, "密码长度须为 12 至 128 位")
+    salt = current["salt"] if current else secrets.token_hex(24)
+    async with HASH_LIMIT:
+        digest = await asyncio.to_thread(hash_password, password, salt)
+    return dict(salt=salt, digest=digest)
+
+
+async def verify(password, stored):
+    actual = await credential(password, stored or DUMMY)
+    return bool(stored) and hmac.compare_digest(actual["digest"], stored["digest"])
+
+
+async def manage_user(method, route, body, token):
+    require(LOGINS[token][2] == 1, "仅管理员可管理用户", 403)
+    if method == "GET" and route == "users":
+        online = {entry[2] for entry in LOGINS.values()}
+        return dict(users=[dict(u, online=u["id"] in online) for u in DB.list_users()])
+    require_runtime()
+    match = re.fullmatch(r"users/([1-9]\d{0,17})(?:/(logout|password))?", route)
+    require(match, "操作不存在", 404)
+    uid, task = int(match[1]), match[2]
+    require(uid != 1, "不能在这里修改管理员", 403)
+    async with ACCOUNT_LOCK:
+        require(authorized(token), "请重新登录", 401)
+        user = DB.get(uid)
+        require(user, "账号不存在", 404)
+        if method == "PATCH" and not task:
+            status = body.get("status")
+            valid = {"pending": ("active", "rejected"), "active": ("disabled",),
+                     "disabled": ("active",), "rejected": ()}
+            require(status in valid[user["status"]], "状态已变化，请刷新用户列表", 409)
+            if status == "active":
+                # Fail closed: a failed provision must not grant terminal access.
+                await SPACES.ensure(user)
+            if status == "disabled":
+                revoke_user(uid)
+                await SPACES.stop(uid)
+            return dict(user=DB.set_status(uid, status))
+        if method == "POST" and task in ("logout", "password"):
+            require(user["status"] == "active", "仅支持已启用的账号", 409)
+            if task == "password":
+                DB.set_password(uid, await credential(body.get("password")))
+                ATTEMPTS.pop(uid, None)
+            revoke_user(uid)
+            return {}
+        if method == "DELETE" and not task:
+            require(user["status"] in ("disabled", "rejected"), "请先禁用账号", 409)
+            revoke_user(uid)
+            if user["status"] == "disabled":
+                await SPACES.stop(uid, remove=True)
+            DB.delete(uid)
+            return {}
+    raise web.HTTPError(405)
+
+
+def throttle(bucket, limit):
+    now = time.monotonic()
+    bucket[:] = [t for t in bucket if now - t < 60]
+    require(len(bucket) < limit, "尝试过多，请稍后再试", 429)
+    bucket.append(now)
+
+
 class Api(Base):
     async def handle(self, route):
+        try:
+            await self.dispatch(route)
+        except ValueError as exc:
+            raise web.HTTPError(400, reason=str(exc)) from exc
+        except WorkspaceError as exc:
+            raise web.HTTPError(503, reason=str(exc)) from exc
+
+    async def dispatch(self, route):
         method = self.request.method
         token = self.get_cookie(COOKIE, "")
         try:
@@ -377,121 +614,267 @@ class Api(Base):
         except (ValueError, UnicodeError):
             raise web.HTTPError(400, reason="无效的请求")
         require(isinstance(body, dict))
-        if route == "login" and method == "POST":
-            require(self.request.headers.get("Content-Type", "").startswith("application/json"))
-            now = time.monotonic()
-            FAILED[:] = [t for t in FAILED if now - t < 60]
-            require(len(FAILED) < 8, "登录尝试过多，请稍后再试", 429)
+        if route in ("register", "login") and method == "POST":
+            require(self.request.headers.get("Content-Type", "").split(";")[0].strip() == "application/json")
+            username = body.get("username")
             password = body.get("password")
-            require(isinstance(password, str) and len(password) <= 512)
-            if not matches(password) or body.get("username") != ADMIN["username"]:
-                FAILED.append(now)
-                raise web.HTTPError(401, reason="用户名或密码错误")
-            revoke(token)
-            token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-            LOGINS[token] = (csrf, now + 12 * 3600)
-            self.set_cookie(
-                COOKIE, token, httponly=True, samesite="Strict", secure=bool(ORIGIN), path="/"
-            )
-            return self.finish(dict(user=ADMIN, csrf=csrf))
-        if route == "register":
-            raise web.HTTPError(403, reason="单机版仅使用本机管理员账号")
+            if route == "register":
+                require_runtime()
+                throttle(REGISTRATIONS, 12)
+                require(len(DB.list_users()) < 1000, "申请数量已达上限，请联系管理员", 429)
+                DB.register(username, body.get("note", ""), await credential(password))
+                return self.finish(dict(message="申请已提交，管理员批准后即可登录。"))
+            user = DB.find(username)
+            uid = user["id"] if user else 0
+            attempts = ATTEMPTS.setdefault(uid, [])
+            throttle(attempts, 8)
+            stored = DB.credential(uid) if uid else None
+            require(await verify(password, stored), "用户名或密码错误", 401)
+            attempts.clear()
+            async with ACCOUNT_LOCK:
+                user = DB.get(uid)
+                require(user and stored == DB.credential(uid), "登录信息已变化，请重试", 401)
+                reason = {"pending": "申请正在等待管理员审核", "disabled": "账号已禁用，请联系管理员",
+                          "rejected": "注册申请未通过，请联系管理员"}
+                require(user["status"] == "active", reason.get(user["status"], "账号未启用"), 403)
+                if uid != 1:
+                    require_runtime()
+                    await SPACES.ensure(user)
+                user = DB.touch_login(uid)
+                revoke(token)
+                token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+                LOGINS[token] = (csrf, time.monotonic() + 12 * 3600, uid)
+            self.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=bool(ORIGIN), path="/")
+            return self.finish(dict(user=user, csrf=csrf))
         require(authorized(token), "请登录", 401)
+        uid = LOGINS[token][2]
         if method != "GET":
-            require(
-                authorized(token, self.request.headers.get("X-CSRF-Token", "")),
-                "登录状态已变化，请刷新",
-                403,
-            )
+            require(authorized(token, self.request.headers.get("X-CSRF-Token", "")),
+                    "登录状态已变化，请刷新", 403)
         if (method, route) == ("GET", "me"):
-            response = dict(user=ADMIN, csrf=LOGINS[token][0])
+            response = dict(user=DB.get(uid), csrf=LOGINS[token][0])
         elif (method, route) == ("POST", "logout"):
             revoke(token)
             self.clear_cookie(COOKIE)
             response = {}
         elif (method, route) == ("POST", "password"):
-            current, new = body.get("current"), body.get("password")
-            require(isinstance(current, str) and matches(current), "当前密码错误")
-            require(isinstance(new, str) and 12 <= len(new) <= 512, "新密码长度应为 12 到 512 位")
-            set_password(new)
-            for active in list(LOGINS):
-                revoke(active)
+            async with ACCOUNT_LOCK:
+                require(authorized(token), "请重新登录", 401)
+                require(await verify(body.get("current"), DB.credential(uid)), "当前密码错误")
+                pending = await credential(body.get("password"))
+                require(authorized(token), "请重新登录", 401)
+                DB.set_password(uid, pending)
+                revoke_user(uid)
             self.clear_cookie(COOKIE)
             response = {}
+        elif route == "users" or route.startswith("users/"):
+            response = await manage_user(method, route, body, token)
         elif (method, route) == ("GET", "targets"):
-            response = dict(targets=[TARGET])
-        elif (method, route) == ("GET", "users"):
-            response = dict(users=[ADMIN])
-        elif route == "sessions" or route.startswith("sessions/"):
-            require(self.get_query_argument("target", "") == "local")
-            if method == "GET" and route == "sessions":
-                response = dict(sessions=await sessions())
-            elif method == "POST" and route == "sessions":
-                name = body.get("name")
-                require(
-                    isinstance(name, str) and re.fullmatch(r"[\w][\w -]{0,63}", name),
-                    "名称须以文字、数字或下划线开头，仅可包含文字、数字、空格、下划线、短横线",
-                )
-                ident = await command(
-                    *TMUX,
-                    "new-session",
-                    "-d",
-                    "-P",
-                    "-F",
-                    "#{session_id}",
-                    "-s",
-                    name,
-                    "-c",
-                    str(ROOT),
-                    "-x",
-                    "120",
-                    "-y",
-                    "36",
-                )
-                response = dict(session=await session_by_id(ident))
-            elif method == "DELETE" and route.startswith("sessions/"):
-                sid = route.split("/", 1)[1]
-                await session_by_id(sid)
-                await command(*TMUX, "kill-session", "-t", sid)
-                response = {}
-            else:
-                raise web.HTTPError(405)
-        elif route == "aris" and method == "GET":
-            response = await aris_state()
-        elif route.startswith("aris/") and method == "POST":
-            response = await aris_action(route[5:])
-        elif route.startswith("aris/") and method == "GET":
-            path = project()
-            if route == "aris/projects":
-                response = dict(projects=["."])
-            elif route == "aris/files":
-                response = dict(files=list(files(path)))
-            elif route == "aris/file":
-                item = files(path).get(self.get_query_argument("path", ""))
-                require(item, "文件已变化", 404)
-                with item.open("rb") as f:
-                    raw = f.read(65537)
-                response = dict(
-                    text=raw[:65536].decode(errors="replace"),
-                    truncated=len(raw) > 65536,
-                    absolutePath=str(item),
-                )
-            elif route in ("aris/board", "aris/usage"):
-                require(self.get_query_argument("project", ".") == ".")
-                require(binding(path), "请先在 SuperARIS 向导中启动项目", 409)
-                args = ["board"] if route == "aris/board" else ["usage", "--by-role", "--hours", "24"]
-                out = await command(str(TOOLS / "bin/superaris"), *args, str(path), "--json", timeout=30)
-                response = json.loads(out)
-            else:
-                raise web.HTTPError(404)
+            response = dict(targets=[TARGET if uid == 1 else dict(id="local", label="phl@workspace · " + DB.get(uid)["username"])])
         else:
-            raise web.HTTPError(404)
+            params = {k: self.get_query_argument(k, "") for k in ("path", "target", "project")
+                      if k in self.request.query_arguments}
+            if uid == 1:
+                response = await workspace_action(method, route, params, body)
+            else:
+                require_runtime()
+                reply = await SPACES.request(uid, dict(method=method, route=route, params=params, body=body))
+                require(authorized(token), "请重新登录", 401)
+                if "error" in reply:
+                    status = reply.get("status")
+                    raise web.HTTPError(status if status in (400, 404, 405, 409, 504) else 400,
+                                        reason=str(reply["error"])[:240])
+                response = reply.get("result")
+                require(isinstance(response, dict), "工作区返回格式无效", 502)
         self.finish(response)
 
-    get = post = delete = handle
+    get = post = patch = delete = handle
+
+
+async def workspace_action(method, route, params, body):
+    if route == "sessions" or route.startswith("sessions/"):
+        require(params.get("target", "") == "local")
+        if method == "GET" and route == "sessions":
+            response = dict(sessions=await sessions())
+        elif method == "POST" and route == "sessions":
+            name = body.get("name")
+            require(
+                isinstance(name, str) and re.fullmatch(r"[\w][\w -]{0,63}", name),
+                "名称须以文字、数字或下划线开头，仅可包含文字、数字、空格、下划线、短横线",
+            )
+            ident = await command(
+                *TMUX,
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{session_id}",
+                "-s",
+                name,
+                "-c",
+                str(ROOT),
+                "-x",
+                "120",
+                "-y",
+                "36",
+            )
+            response = dict(session=await session_by_id(ident))
+        elif method == "DELETE" and route.startswith("sessions/"):
+            sid = route.split("/", 1)[1]
+            await session_by_id(sid)
+            await command(*TMUX, "kill-session", "-t", sid)
+            response = {}
+        else:
+            raise web.HTTPError(405)
+    elif route == "aris" and method == "GET":
+        async with aris_lock():
+            response = await aris_state()
+    elif route == "aris/directories" and method == "GET":
+        response = directories(params.get("path", ""))
+    elif route == "aris/directory" and method == "POST":
+        response = create_directory(body)
+    elif route.startswith("aris/") and method == "POST":
+        response = await aris_action(route[5:], body)
+    elif route.startswith("aris/") and method == "GET":
+        async with aris_lock():
+            path = project() if await aris_running() else None
+        if route == "aris/projects":
+            response = dict(projects=["."])
+        elif route == "aris/files":
+            response = dict(files=list(await asyncio.to_thread(files, path)))
+        elif route == "aris/file":
+            response = await asyncio.to_thread(preview, path, params.get("path", ""))
+        elif route in ("aris/board", "aris/usage"):
+            require(params.get("project", ".") == ".")
+            require(binding(path), "请先在 SuperARIS 向导中启动项目", 409)
+            args = ["board"] if route == "aris/board" else ["usage", "--by-role", "--hours", "24"]
+            out = await command(str(TOOLS / "bin/superaris"), *args, str(path), "--json", timeout=30)
+            response = json.loads(out)
+        else:
+            raise web.HTTPError(404)
+    else:
+        raise web.HTTPError(404)
+    return response
+
+
+async def rpc():
+    """Run a single API operation entirely inside the user's mount namespace."""
+    try:
+        args = json.load(sys.stdin)
+        print(json.dumps(dict(result=await workspace_action(**args))))
+    except web.HTTPError as exc:
+        print(json.dumps(dict(error=exc.reason or "操作失败", status=exc.status_code)))
+
+
+async def attach(kind, target, cols=120, rows=36):
+    """Worker side. The private stdin pipe carries only resize/input events."""
+    if kind == "terminal":
+        await session_by_id(target)
+        mux = TMUX
+    else:
+        await attach_aris(target)
+        mux, target = ARIS, "=" + target
+    master, slave = pty.openpty()
+    try:
+        resize_fd(slave, cols, rows)
+        proc = subprocess.Popen([*mux, "attach-session", "-t", target],
+                                stdin=slave, stdout=slave, stderr=slave,
+                                env=ENV, cwd=ROOT, start_new_session=True)
+    finally:
+        os.close(slave)
+    # A separate process per attached terminal keeps backpressure local.
+    import selectors
+    pending, queued = bytearray(), bytearray()
+    os.set_blocking(master, False)
+    with selectors.DefaultSelector() as poller:
+        poller.register(0, selectors.EVENT_READ)
+        poller.register(master, selectors.EVENT_READ)
+        try:
+            while True:
+                for key, mask in poller.select():
+                    if key.fd == 0:
+                        chunk = os.read(0, 65536)
+                        if not chunk:
+                            return
+                        pending.extend(chunk)
+                        while b"\n" in pending:
+                            line, _, pending = pending.partition(b"\n")
+                            msg = json.loads(line)
+                            if msg["type"] == "input":
+                                queued.extend(msg["data"].encode())
+                            elif msg["type"] == "resize":
+                                resize_fd(master, int(msg["cols"]), int(msg["rows"]))
+                        if len(queued) > 1048576 or len(pending) > 3200000:
+                            return
+                        if queued:
+                            poller.modify(master, selectors.EVENT_READ | selectors.EVENT_WRITE)
+                    else:
+                        if mask & selectors.EVENT_READ:
+                            chunk = os.read(master, 32768)
+                            if not chunk:
+                                return
+                            sys.stdout.buffer.write(chunk)
+                            sys.stdout.buffer.flush()
+                        if mask & selectors.EVENT_WRITE:
+                            del queued[:os.write(master, queued)]
+                            if not queued:
+                                poller.modify(master, selectors.EVENT_READ)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            return
+        finally:
+            os.close(master)
+            await reap(proc)
+
+
+def resize_fd(fd, cols, rows):
+    size = struct.pack("HHHH", min(250, max(2, rows)), min(500, max(2, cols)), 0, 0)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
 
 
 class Terminal(WebSocketHandler):
+    remote = None
+
+    async def open_remote(self, uid, kind):
+        target = self.get_query_argument("id" if kind == "terminal" else "role", "")
+        if kind == "terminal":
+            if self.get_query_argument("target", "") != "local" or not re.fullmatch(r"\$[0-9]{1,12}", target):
+                return self.close(4000)
+        elif target not in ("main", "engineer", "writer", "superaris"):
+            return self.close(4000)
+        if not SPACES:
+            return self.close(4001)
+        self.remote = await asyncio.create_subprocess_exec(
+            *SPACES.execute(uid, "attach", kind, target, str(self.cols), str(self.rows)), stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        self.remote_task = asyncio.create_task(self.forward_output(self.remote))
+        if not self.ws_connection or not authorized(self.token):
+            self.remote.stdin.close()
+            return self.close(4001)
+        CLIENTS.add(self)
+
+    async def forward_output(self, proc):
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        try:
+            while chunk := await proc.stdout.read(32768):
+                if not authorized(self.token):
+                    self.close(4001)
+                    break
+                data = decoder.decode(chunk)
+                if data:
+                    await self.write_message(dict(type="output", data=data))
+        except (WebSocketClosedError, OSError):
+            pass
+        finally:
+            proc.stdin.close()
+            if self.ws_connection:
+                self.close(4000)
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+
     fd = proc = token = None
 
     def check_origin(self, origin):
@@ -506,6 +889,16 @@ class Terminal(WebSocketHandler):
         ):
             self.close(4001)
             return
+        uid = LOGINS[self.token][2]
+        self.cols, self.rows = 120, 36
+        if kind == "aris-terminal":
+            # Start tmux at the measured pane size so its initial redraw fits.
+            for name, maximum in (("cols", 500), ("rows", 250)):
+                value = self.get_query_argument(name, "")
+                if re.fullmatch(r"[0-9]{1,3}", value):
+                    setattr(self, name, min(maximum, max(2, int(value))))
+        if uid != 1:
+            return await self.open_remote(uid, kind)
         try:
             if kind == "terminal":
                 require(self.get_query_argument("target", "") == "local")
@@ -514,9 +907,7 @@ class Terminal(WebSocketHandler):
                 mux = TMUX
             else:
                 role = self.get_query_argument("role", "")
-                async with LOCK:
-                    require((await aris_state())["running"])
-                    await aris_session(role)
+                await attach_aris(role)
                 mux, target = ARIS, "=" + role
         except web.HTTPError:
             self.close(4000)
@@ -530,7 +921,7 @@ class Terminal(WebSocketHandler):
         master, slave = pty.openpty()
         self.fd = master
         try:
-            self.resize(120, 36)
+            self.resize(self.cols, self.rows)
             self.proc = subprocess.Popen(
                 [*mux, "attach-session", "-t", target],
                 stdin=slave,
@@ -547,8 +938,7 @@ class Terminal(WebSocketHandler):
         self.loop.add_reader(master, self.output)
 
     def resize(self, cols, rows):
-        size = struct.pack("HHHH", min(250, max(2, rows)), min(500, max(2, cols)), 0, 0)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, size)
+        resize_fd(self.fd, cols, rows)
 
     def output(self):
         try:
@@ -585,8 +975,19 @@ class Terminal(WebSocketHandler):
         else:
             self.loop.remove_writer(self.fd)
 
-    def on_message(self, message):
-        if not authorized(self.token) or self.fd is None:
+    async def on_message(self, message):
+        if not authorized(self.token):
+            return self.close(4001)
+        if self.remote is not None:
+            try:
+                msg = json.loads(message)
+                if msg["type"] in ("input", "resize"):
+                    self.remote.stdin.write(json.dumps(msg).encode() + b"\n")
+                    await self.remote.stdin.drain()
+            except (ValueError, TypeError, KeyError, OSError):
+                self.close(1008)
+            return
+        if self.fd is None:
             self.close(4001)
             return
         try:
@@ -604,6 +1005,8 @@ class Terminal(WebSocketHandler):
 
     def on_close(self):
         CLIENTS.discard(self)
+        if self.remote is not None:
+            self.remote.stdin.close()
         if self.fd is not None:
             self.loop.remove_reader(self.fd)
             self.loop.remove_writer(self.fd)
@@ -639,11 +1042,15 @@ def running():
 
 
 async def serve():
+    global DB, SPACES
     with (STATE / "server.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not PASSWD.exists():
             sys.exit("请先运行 ./web init")
-        static = r"/(|superaris|aris|app\.js|style\.css|aris\.js|aris\.css|vendor/(?:xterm\.js|addon-fit\.js|xterm\.css))"
+        DB = Accounts(STATE)
+        if os.getenv("WB_MULTIUSER") == "1":
+            SPACES = Workspaces(KEY, STATE, os.environ["WB_WORKER_ROOT"], DB.workspace_key)
+        static = r"/(|superaris|aris|app\.js|scroll\.js|style\.css|aris(?:-records|-launch|-terminal|-reader)?\.js|aris(?:-records|-start)?\.css|vendor/(?:xterm\.js|addon-fit\.js|xterm\.css))"
         app = web.Application(
             [(static, Static), (r"/api/(.+)", Api), (r"/(terminal|aris-terminal)", Terminal)],
             websocket_max_message_size=512 * 1024,
@@ -673,6 +1080,18 @@ async def serve():
 
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else "start"
+    if action in ("ready", "rpc", "attach"):
+        if os.environ.get("WB_WORKER") != "1":
+            sys.exit(1)
+        if action == "ready":
+            if os.geteuid() == 0 or not os.access(HOME, os.W_OK):
+                sys.exit(1)
+            subprocess.run([*TMUX, "-V"], env=ENV, check=True)
+        elif action == "rpc":
+            asyncio.run(rpc())
+        else:
+            asyncio.run(attach(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:6])))
+        return
     if action == "serve":
         asyncio.run(serve())
         return

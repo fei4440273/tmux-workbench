@@ -2,127 +2,168 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <title>ARIS · 研究工作台</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2358e3be'/%3E%3Cpath d='M7 9l7 7-7 7m10-1h8' fill='none' stroke='%230b1016' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/aris.css">
+  <link rel="stylesheet" href="/aris-records.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/addon-fit.js"></script>
+  <script defer src="/scroll.js"></script>
+  <script defer src="/aris-records.js"></script>
+  <script defer src="/aris-reader.js"></script>
+  <script defer src="/aris-launch.js"></script>
+  <script defer src="/aris-terminal.js"></script>
   <script defer src="/aris.js"></script>
 </head>
 <body>
+  <svg class="symbols" aria-hidden="true">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="i-lab" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7L4 19a1.5 1.5 0 0 0 1.5 2h13a1.5 1.5 0 0 0 1.5-2l-6-9V3M7 15h10"/></symbol>
+    <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 9v5m4-5v2m4-2v7"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V9m5 11V4m5 16v-7m5 7V7"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8Zm0 0v5h5M9 12h6m-6 4h6"/></symbol>
+    <symbol id="i-online" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-side" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M3 12h17m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M21 12H4m6-6-6 6 6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H4v16h6M10 12h11m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-zoom" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-unzoom" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5M4 15h5v5m6-5h5m-5 0v5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H5a2 2 0 0 0-2 2v10h2"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 0 7M3 4v6h6M12 7v5l3 2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+  </svg>
   <header class="top">
-    <a href="/" class="brand"><span aria-hidden="true" class="mark">›_</span><strong>tmuxx</strong></a>
-    <span aria-hidden="true" class="slash">/</span>
-    <span class="page-name">ARIS 工作台</span>
-    <span id="account" class="account" hidden></span>
-    <button id="logout" class="icon" aria-label="退出登录" title="退出登录" hidden>↪</button>
+    <a href="/" class="brand" aria-label="返回 tmux 终端"><svg class="mark" viewBox="0 0 28 28"><path d="m6.5 8.5 5.5 5.5-5.5 5.5M14.5 19.5h7"/></svg><strong>tmux</strong></a>
+    <span class="slash">/</span><span class="page-name">ARIS 研究工作台</span>
+    <span id="head-project" hidden></span>
+    <button id="command-button" title="快速查找与操作" aria-label="快速查找与操作" hidden><svg><use href="#i-search"/></svg><span>查找文件或操作</span><kbd>Ctrl ⇧ K</kbd></button>
+    <div class="identity"><span id="account" hidden></span>
+      <button id="logout" class="icon" aria-label="退出登录" title="退出登录" hidden><svg><use href="#i-logout"/></svg></button>
+    </div>
   </header>
-  <main id="login" class="gate" hidden>
-    <span class="kicker">ARIS / WORKBENCH</span>
-    <h1>研究工作台</h1>
-    <a class="primary" href="/?view=superaris">登录或注册 tmuxx 账号 →</a>
-  </main>
-  <main id="app" class="app" hidden>
-    <aside class="side">
-      <div class="side-body">
-        <h2>工作空间</h2>
-        <div class="current"><span class="space-icon" aria-hidden="true">⌘</span><span><strong>我的研究</strong><small>私人工作空间</small></span></div>
-        <h2>研究角色</h2>
-        <ul id="native-roles" class="native-roles" aria-label="项目角色与 Agent" hidden></ul>
-        <div id="roles" class="roles" aria-label="切换面板">
-          <button data-role="main" aria-controls="pane-main"><span class="pip mint"></span><span>主控 <small></small></span></button>
-          <button data-role="engineer" aria-controls="pane-engineer"><span class="pip sky"></span><span>实验 <small></small></span></button>
-          <button data-role="writer" aria-controls="pane-writer"><span class="pip gold"></span><span>写作 <small></small></span></button>
+  <main id="login" class="gate" hidden><h1>登录研究工作台</h1><a class="primary" href="/?view=superaris">前往登录</a></main>
+  <div id="notice" role="status" hidden><span></span><button class="icon" aria-label="关闭提示"><svg><use href="#i-close"/></svg></button></div>
+  <main id="app" hidden>
+    <section id="launch" hidden>
+      <div class="start">
+        <div class="welcome">
+          <div class="kicker"><svg><use href="#i-lab"/></svg> ARIS / RESEARCH</div>
+          <h1>打开研究项目</h1>
+          <p id="root-label"></p>
+          <svg id="pattern" viewBox="0 0 300 132" aria-hidden="true"></svg>
         </div>
-        <div class="side-heading"><h2>成果文件</h2><button id="refresh" class="icon" aria-label="刷新文件" title="刷新文件" disabled>↻</button></div>
-        <div id="files" class="files"><p>暂无文件</p></div>
-      </div>
-      <a href="/" class="back">← 返回 tmux 终端</a>
-    </aside>
-    <section class="work" aria-labelledby="work-title">
-      <header class="work-head">
-        <div><span class="kicker">AUTO-RESEARCH-IN-SLEEP</span><h1 id="work-title">研究工作台</h1></div>
-        <div class="actions">
-          <span id="state" class="state" role="status">正在检查</span>
-          <button id="action" class="primary" type="button" disabled>启动工作台</button>
+        <div class="project-form">
+          <div class="start-line"><h2>项目目录</h2><button id="new-project" class="link"><svg><use href="#i-plus"/></svg>新建目录</button></div>
+          <button id="choose-folder"><svg><use href="#i-folder"/></svg><span id="chosen-path">选择服务器上的项目文件夹</span><b>浏览</b><svg><use href="#i-chevron"/></svg></button>
+          <h2>打开方式</h2>
+          <div class="modes">
+            <button data-mode="wizard" aria-pressed="true"><svg><use href="#i-lab"/></svg><span><strong>SuperARIS 协作</strong><small>进入中文向导，配置智能体、研究角色和协作任务。</small></span><i></i></button>
+            <button data-mode="shell" aria-pressed="false"><svg><use href="#i-terminal"/></svg><span><strong>并排终端</strong><small>在项目中打开主控、实验和写作三个 Shell，手动运行命令。</small></span><i></i></button>
+          </div>
+          <div class="start-line submit"><span id="mode-tip"></span><div id="launch-action"><button id="action" class="primary" disabled>正在检查…</button></div></div>
         </div>
-      </header>
-      <p id="notice" class="notice" role="status" hidden></p>
-      <nav id="views" class="views" aria-label="工作台视图" hidden>
-        <button type="button" data-view="native" aria-pressed="false">SuperARIS · Herdr</button>
-        <button type="button" data-view="board" aria-pressed="false">协作进度</button>
-        <button type="button" data-view="usage" aria-pressed="false">角色用量</button>
-        <button type="button" data-view="classic" aria-pressed="false">独立终端</button>
-      </nav>
-      <section id="pane-superaris" class="pane native-pane" aria-label="原生 SuperARIS 工作台" hidden>
-        <header>
-          <span class="pip mint"></span><h2>Herdr <small>SuperARIS</small></h2>
-          <button id="copy-superaris" class="icon terminal-copy" type="button" aria-label="Herdr 剪贴板" title="Herdr 剪贴板" disabled></button>
-          <button id="native-connect" type="button" title="重新连接原生工作台">重连</button><span class="connection" id="conn-superaris">离线</span>
-        </header>
-        <div class="terminal" id="term-superaris"></div><p class="idle">原生工作台待连接</p>
-      </section>
-      <section id="records" class="records" aria-label="协作记录" hidden>
-        <header><h2 id="records-title">协作进度</h2><select id="records-project" aria-label="协作项目"><option value=".">默认项目</option></select><button id="records-refresh" type="button" class="icon" title="刷新记录" aria-label="刷新记录">↻</button></header>
-        <div id="records-content" aria-live="polite"></div>
-      </section>
-      <div class="panes" id="panes">
-        <section id="pane-main" class="pane lead" aria-labelledby="label-main" data-active="true">
-          <header>
-            <span class="pip mint"></span><h2 id="label-main">主控 <small></small></h2>
-            <button id="copy-main" class="icon terminal-copy" type="button" aria-label="主控 剪贴板" title="主控 剪贴板" disabled></button>
-            <span class="connection" id="conn-main">离线</span>
-          </header>
-          <div class="terminal" id="term-main"></div><p class="idle">主控终端待连接</p>
-        </section>
-        <section id="pane-engineer" class="pane engineer" aria-labelledby="label-engineer">
-          <header>
-            <span class="pip sky"></span><h2 id="label-engineer">实验 <small></small></h2>
-            <button id="copy-engineer" class="icon terminal-copy" type="button" aria-label="实验 剪贴板" title="实验 剪贴板" disabled></button>
-            <span class="connection" id="conn-engineer">离线</span>
-          </header>
-          <div class="terminal" id="term-engineer"></div><p class="idle">实验终端待连接</p>
-        </section>
-        <section id="pane-writer" class="pane writer" aria-labelledby="label-writer">
-          <header>
-            <span class="pip gold"></span><h2 id="label-writer">写作 <small></small></h2>
-            <button id="copy-writer" class="icon terminal-copy" type="button" aria-label="写作 剪贴板" title="写作 剪贴板" disabled></button>
-            <span class="connection" id="conn-writer">离线</span>
-          </header>
-          <div class="terminal" id="term-writer"></div><p class="idle">写作终端待连接</p>
-        </section>
+        <section class="recent"><h2><svg><use href="#i-history"/></svg>最近项目</h2><div id="recent-list"></div></section>
+        <a href="/" class="back"><svg><use href="#i-back"/></svg>返回 tmux 终端</a>
       </div>
-      <footer class="work-foot"><span id="workspace-path">⌂ ~/workspace</span><span id="connection-count">0 / 3 面板已连接</span></footer>
     </section>
+    <div id="desk" hidden>
+      <button id="shade" aria-label="关闭侧栏" hidden></button>
+      <aside id="side" aria-label="项目导航" hidden>
+        <div class="side-title"><svg><use href="#i-folder"/></svg><strong id="project-name"></strong><button id="hide-side" class="icon" title="收起侧栏" aria-label="收起侧栏"><svg><use href="#i-side"/></svg></button></div>
+        <button id="directory" title="复制工作目录"></button>
+        <div class="side-heading"><h2 id="role-title">终端</h2></div>
+        <div id="roles"></div>
+        <div class="side-heading"><h2>成果文件 <span id="file-count"></span></h2><button id="refresh" class="icon" title="刷新文件" aria-label="刷新文件"><svg><use href="#i-refresh"/></svg></button></div>
+        <div class="filter"><svg><use href="#i-search"/></svg><input id="file-search" type="search" placeholder="搜索文件" aria-label="搜索文件"></div>
+        <div id="files"></div>
+        <a href="/" class="back"><svg><use href="#i-back"/></svg>返回 tmux 终端</a>
+      </aside>
+      <div id="side-resize" class="handle" role="separator" aria-label="调整侧栏宽度" aria-orientation="vertical" tabindex="0"></div>
+      <div id="content">
+        <header class="toolbar">
+          <button id="toggle-side" class="icon" aria-label="角色与文件" title="角色与文件" aria-controls="side"><svg><use href="#i-side"/></svg></button>
+          <nav id="views" aria-label="工作台视图">
+            <button data-view="native"><svg><use href="#i-lab"/></svg>SuperARIS</button>
+            <button data-view="classic"><svg><use href="#i-terminal"/></svg>终端</button>
+            <button data-view="board"><svg><use href="#i-board"/></svg>协作进度</button>
+            <button data-view="usage"><svg><use href="#i-chart"/></svg>角色用量</button>
+          </nav>
+          <button id="settings-button" class="icon" title="终端设置" aria-label="终端设置"><svg><use href="#i-tune"/></svg></button>
+          <div id="actions"></div>
+        </header>
+        <div id="workspace">
+          <section id="stage">
+            <div id="mobile-roles"></div>
+            <div id="panes" hidden>
+              <div id="split-x" class="handle" role="separator" aria-label="调整终端宽度" aria-orientation="vertical" tabindex="0"></div>
+              <div id="split-y" class="handle" role="separator" aria-label="调整终端高度" aria-orientation="horizontal" tabindex="0"></div>
+            </div>
+            <section id="records" hidden>
+              <header><h2 id="records-title">协作进度</h2><button type="button" id="records-refresh" class="icon" title="刷新记录" aria-label="刷新记录"><svg><use href="#i-refresh"/></svg></button></header>
+              <div id="records-content"></div>
+            </section>
+          </section>
+          <div id="preview-resize" class="handle" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0" hidden></div>
+          <aside id="preview" aria-label="文件预览" hidden>
+            <header><svg><use href="#i-files"/></svg><strong id="preview-title"></strong>
+              <button id="preview-refresh" class="icon" title="重新加载" aria-label="重新加载"><svg><use href="#i-refresh"/></svg></button>
+              <button id="close-preview" class="icon" title="关闭预览" aria-label="关闭预览"><svg><use href="#i-close"/></svg></button>
+            </header>
+            <div class="pathline"><button id="preview-copy" title="复制绝对路径"><span id="preview-path"></span><svg><use href="#i-copy"/></svg></button></div>
+            <div class="preview-tools"><input id="find-text" type="search" aria-label="在文件中查找" placeholder="在文件中查找" title="回车跳到下一个结果，Shift + 回车返回上一个"><span id="hits" aria-live="polite"></span><button id="source" hidden>原文</button><button id="wrap" aria-pressed="true">换行</button><button id="copy-text">复制内容</button></div>
+            <div id="preview-text" tabindex="0"></div><small id="preview-stats"></small>
+          </aside>
+        </div>
+        <footer id="work-foot"><span id="state"></span><span id="connection-count"></span><span id="workspace-path"></span></footer>
+      </div>
+    </div>
   </main>
-  <dialog id="preview" aria-labelledby="preview-title">
-    <header><h2 id="preview-title">成果预览</h2><form method="dialog"><button class="icon" aria-label="关闭预览" title="关闭预览">×</button></form></header>
-    <div id="preview-location" class="preview-location" hidden>
-      <input id="preview-path" type="text" aria-label="绝对路径" readonly>
-      <button id="preview-copy" type="button">复制绝对路径</button>
-      <span id="preview-copy-status" role="status"></span>
-    </div>
-    <pre id="preview-text"></pre>
-  </dialog>
-  <template id="clipboard-icon">
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+  <template id="panel">
+    <section class="pane">
+      <header><i class="pip"></i><h2></h2><small class="term-dims"></small><span class="connection"></span>
+        <button class="icon terminal-copy" title="打开终端剪贴板" aria-label="打开终端剪贴板" disabled><svg><use href="#i-copy"/></svg></button>
+        <button class="icon reconnect" title="重新连接" aria-label="重新连接"><svg><use href="#i-refresh"/></svg></button>
+        <button class="icon pane-zoom" title="放大面板" aria-label="放大面板"><svg><use href="#i-zoom"/></svg></button>
+      </header>
+      <div class="terminal"></div>
+    </section>
   </template>
+  <dialog id="picker" aria-labelledby="picker-title">
+    <header><h2 id="picker-title">选择项目目录</h2><button class="icon dismiss" aria-label="关闭"><svg><use href="#i-close"/></svg></button></header>
+    <form id="path-form"><button id="parent" type="button" class="icon" title="上一级" aria-label="上一级"><svg><use href="#i-back"/></svg></button><input id="path-input" aria-label="目录路径" placeholder="输入服务器路径后按回车" autocomplete="off"><button type="submit">前往</button></form>
+    <div class="folder-line"><input type="search" id="folder-filter" placeholder="筛选本层目录" aria-label="筛选本层目录"><button id="create-dir"><svg><use href="#i-plus"/></svg>新建目录</button></div>
+    <form id="new-dir" hidden><input id="dir-name" required maxlength="128" placeholder="新目录名称" aria-label="新目录名称"><button type="submit">创建并进入</button></form>
+    <div id="folder-list"></div><p id="picker-message" role="status"></p>
+    <div class="dialog-actions"><button class="dismiss">取消</button><button class="primary" id="folder-accept">选择此目录</button></div>
+  </dialog>
+  <dialog id="palette" aria-label="快速查找"><div class="filter"><svg><use href="#i-search"/></svg><input id="query" autocomplete="off" placeholder="查找文件、终端或操作" aria-label="查找文件、终端或操作"><kbd>Esc</kbd></div><div id="results"></div></dialog>
+  <dialog id="settings" aria-label="终端设置"><header><h2>终端设置</h2><button class="icon dismiss" aria-label="关闭"><svg><use href="#i-close"/></svg></button></header>
+    <div class="setting">字号<div><button id="smaller">A−</button><button id="font-reset" title="恢复默认字号"></button><button id="larger">A+</button></div></div>
+    <div class="setting">滚轮速度<div id="speeds"><button data-speed="slow">慢速</button><button data-speed="normal">标准</button><button data-speed="fast">快速</button></div></div>
+    <div class="setting">面板布局<button id="reset-layout">恢复默认布局</button></div>
+    <p>拖动分隔线调整布局，双击终端标题栏放大或还原。按住 Shift 拖动选取文字，再按 Ctrl + Shift + C 复制。按 Ctrl + Shift + K 查找文件和操作。</p>
+  </dialog>
   <dialog id="terminal-clipboard" aria-labelledby="terminal-clipboard-title">
-    <header><h2 id="terminal-clipboard-title">剪贴板</h2><form method="dialog"><button class="icon" aria-label="关闭剪贴板" title="关闭剪贴板">×</button></form></header>
+    <header><h2 id="terminal-clipboard-title">剪贴板</h2><button class="icon dismiss" aria-label="关闭"><svg><use href="#i-close"/></svg></button></header>
     <textarea id="terminal-clipboard-text" aria-label="已复制内容" readonly></textarea>
-    <div class="clipboard-actions">
-      <span id="terminal-clipboard-status" role="status"></span>
-      <button id="terminal-clipboard-copy" class="primary" type="button">复制到本机</button>
-    </div>
+    <div class="dialog-actions"><span id="terminal-clipboard-status" role="status"></span><button id="terminal-clipboard-copy" class="primary">复制到本机</button></div>
   </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
-    <form method="dialog">
-      <h2 id="confirm-title">停止工作台？</h2>
-      <p>正在运行的任务会结束，项目文件保留。</p>
-      <div class="confirm-actions"><button value="cancel" autofocus>取消</button><button class="danger" value="stop">停止工作台</button></div>
+    <form method="dialog"><h2 id="confirm-title">停止工作台？</h2>
+      <p>将关闭当前项目的工作台和独立终端，正在运行的任务会结束。项目文件保留。</p>
+      <p>只想离开页面？<a href="/" class="link">返回 tmux 并保留任务</a></p>
+      <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button class="danger" value="stop">停止工作台</button></div>
     </form>
   </dialog>
 </body>

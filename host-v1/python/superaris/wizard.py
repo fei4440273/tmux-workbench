@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
+import sys
 import unicodedata
 
 from .platform import WINDOWS
@@ -44,9 +45,74 @@ def default_project(cwd: Path | None = None, home: Path | None = None) -> Path:
     return home / "Desktop/superaris-project" if cwd in (home, Path(cwd.anchor)) else cwd
 
 
-def ask(prompt: str, default: str = "", *, back: bool = True) -> str:
-    suffix = f" [{default}]" if default else ""
-    answer = input(f"{prompt}{suffix}{tr('：')}").strip()
+def _interactive() -> bool:
+    return not WINDOWS and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _menu(prompt: str, default: int, count: int, suffix: str) -> str:
+    """Read a menu response, leaving text editing and history to readline."""
+    def label():
+        return f"{prompt} [{default}]{suffix}"
+
+    if not _interactive():
+        return input(label()).strip() or str(default)
+
+    import codecs
+    import select
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    # Do not read ahead into the next prompt, which may use GNU readline.
+    reader = codecs.getreader(sys.stdin.encoding or "utf-8")(sys.stdin.buffer.raw, errors="replace")
+    saved = termios.tcgetattr(fd)
+    answer = ""
+    try:
+        tty.setcbreak(fd, termios.TCSANOW)
+        print(label(), end="", flush=True)
+        while True:
+            key = reader.read(1)
+            if key in ("\n", "\r"):
+                print()
+                return answer.strip() or str(default)
+            if key in ("", "\x04"):
+                raise EOFError
+            if key == "\x1b":
+                # Accept both normal (CSI) and application (SS3) cursor keys.
+                if not select.select([fd], [], [], .1)[0] or reader.read(1) not in ("[", "O"):
+                    continue
+                while select.select([fd], [], [], .1)[0]:
+                    code = reader.read(1)
+                    if code in ("A", "B", "C", "D"):
+                        delta = -1 if code in ("A", "D") else 1
+                        default = (default - 1 + delta) % count + 1
+                        answer = ""
+                    if not code or code >= "@":
+                        break
+            elif key in ("\x7f", "\b"):
+                answer = answer[:-1]
+            elif key == "\x15":
+                answer = ""
+            elif key.isprintable():
+                answer += key
+                print(key, end="", flush=True)
+                continue
+            print("\r\x1b[K" + label() + answer, end="", flush=True)
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def ask(prompt: str, default: str = "", *, back: bool = True, choices: int = 0) -> str:
+    if choices:
+        answer = _menu(prompt, int(default), choices, tr("："))
+    else:
+        if _interactive():
+            try:
+                import readline  # Activate input() editing and process-local history only.
+            except ImportError:
+                pass
+        suffix = f" [{default}]" if default else ""
+        answer = input(f"{prompt}{suffix}{tr('：')}").strip()
     if answer.lower() in {"q", "quit", "退出", "取消"}:
         raise Cancelled
     if back and answer.lower() in {"b", "返回"}:
@@ -58,7 +124,7 @@ def choose(prompt: str, options: list[str], default: int = 1) -> int:
     for number, label in enumerate(options, 1):
         print(f"  {number}. {label}")
     while True:
-        value = ask(prompt, str(default))
+        value = ask(prompt, str(default), choices=len(options))
         if value.isdecimal() and 1 <= int(value) <= len(options):
             return int(value)
         print(tr("请输入上面的选项编号；b 返回项目选择，q 取消。"))
@@ -238,32 +304,39 @@ def session_name(project: Path) -> str:
     return f"superaris-{slug[:32]}"
 
 
-def run(*, default_profile: str = "aris") -> Selection | None:
+def run(*, default_profile: str = "aris", web_project: Path | None = None) -> Selection | None:
     """No Herdr requests, model probes or filesystem writes during selection."""
     from .runtime import binding
     from .hosts import selected_host
-    try:
-        preferred = binding(Path.cwd().resolve()).get("ui_language", "zh")
-    except (OSError, ValueError):
-        preferred = "zh"
-    default_language = "2" if preferred == "en" else "1"
-    print("\nSuperARIS · 界面语言 / Interface language")
-    print("  1. 简体中文\n  2. English")
-    while True:
-        value = input(f"请选择语言 / Choose language [{default_language}]: ").strip().lower() or default_language
-        if value in {"q", "quit", "退出", "取消"}:
-            ui.set_language("en" if preferred == "en" else "zh")
-            raise Cancelled
-        if value in {"1", "zh", "简体中文", "2", "en", "english"}:
-            ui.set_language("zh" if value in {"1", "zh", "简体中文"} else "en")
-            break
-        print("请输入 1 或 2，q 取消。 / Enter 1 or 2; q cancels.")
-    print(tr("\nSuperARIS · 中文启动向导"))
-    print(tr("逐步选择项目、客户端和模型，再预览启动。b 返回项目选择，q 随时取消。"))
-    print(tr("当前位置：{path}", path=Path.cwd()))
-    selected_path = default_project()
-    if selected_path != Path.cwd().resolve():
-        print(tr("当前位置是 Home 或文件系统根；建议使用独立项目目录，避免把整个目录作为写域。"))
+    if web_project is not None:
+        ui.set_language("zh")
+        print("\nSuperARIS · 中文启动向导")
+        print(f"[1/4] 已选择项目：{web_project}")
+        print("↑↓ 切换选项，回车确认。b 返回本项目的启动选项，q 取消。")
+    else:
+        try:
+            preferred = binding(Path.cwd().resolve()).get("ui_language", "zh")
+        except (OSError, ValueError):
+            preferred = "zh"
+        default_language = "2" if preferred == "en" else "1"
+        print("\nSuperARIS · 界面语言 / Interface language")
+        print("  1. 简体中文\n  2. English")
+        print("↑↓ 切换选项，回车确认 / ↑↓ to select, Enter to confirm")
+        while True:
+            value = _menu("请选择语言 / Choose language", int(default_language), 2, ": ").lower()
+            if value in {"q", "quit", "退出", "取消"}:
+                ui.set_language("en" if preferred == "en" else "zh")
+                raise Cancelled
+            if value in {"1", "zh", "简体中文", "2", "en", "english"}:
+                ui.set_language("zh" if value in {"1", "zh", "简体中文"} else "en")
+                break
+            print("请输入 1 或 2，q 取消。 / Enter 1 or 2; q cancels.")
+        print(tr("\nSuperARIS · 中文启动向导"))
+        print(tr("逐步选择项目、客户端和模型，再预览启动。b 返回项目选择，q 随时取消。"))
+        print(tr("当前位置：{path}", path=Path.cwd()))
+        selected_path = default_project()
+        if selected_path != Path.cwd().resolve():
+            print(tr("当前位置是 Home 或文件系统根；建议使用独立项目目录，避免把整个目录作为写域。"))
     combo = 1
     custom_roles = {}
     models = {}
@@ -273,17 +346,20 @@ def run(*, default_profile: str = "aris") -> Selection | None:
     host_choices = {}
     while True:
         try:
-            print(tr("\n[1/4] 选择项目"))
-            raw = ask(tr("项目目录（可输入新目录，含空格无需引号）"), str(selected_path), back=False)
-            if raw in {"b", "返回"}:
-                continue
-            if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "\"'":
-                raw = raw[1:-1]
-            project = Path(raw).expanduser().resolve()
-            if project.exists() and not project.is_dir():
-                print(tr("这个路径是文件，请选择一个项目目录。"))
-                continue
-            selected_path = project
+            if web_project is not None:
+                project = web_project
+            else:
+                print(tr("\n[1/4] 选择项目"))
+                raw = ask(tr("项目目录（可输入新目录，含空格无需引号）"), str(selected_path), back=False)
+                if raw in {"b", "返回"}:
+                    continue
+                if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in "\"'":
+                    raw = raw[1:-1]
+                project = Path(raw).expanduser().resolve()
+                if project.exists() and not project.is_dir():
+                    print(tr("这个路径是文件，请选择一个项目目录。"))
+                    continue
+                selected_path = project
             if previous_project != project:
                 name = project.name
                 task = ""
@@ -297,6 +373,8 @@ def run(*, default_profile: str = "aris") -> Selection | None:
                 pending = old.get("pending_start")
                 if not old.get("session") or (not old.get("roles", {}).get("main") and not pending):
                     print(tr("已有工作台记录不完整；请核对原项目记录，不会另建 owner。"))
+                    if web_project is not None:
+                        return None
                     continue
                 print(tr("\n发现已有工作台：{name}（保留原负责人、模型、任务和布局）", name=project.name))
                 if pending:
@@ -307,11 +385,14 @@ def run(*, default_profile: str = "aris") -> Selection | None:
                 for role, record in records.items():
                     model = record.get("model") if pending else tr("原模型保持")
                     print(f"  {ui.role_label(role)} / {tr(LABELS.get(record['harness'], record['harness']))} / {model or tr('沿用已有设置')}")
-                action = choose(tr("如何继续"), [tr("继续原工作台"), tr("更换项目"), tr("取消")])
+                options = [tr("继续原工作台"), tr("更换项目"), tr("取消")]
+                if web_project is not None:
+                    options.remove(tr("更换项目"))
+                action = choose(tr("如何继续"), options)
+                if action == len(options):
+                    return None
                 if action == 2:
                     continue
-                if action == 3:
-                    return None
                 print(tr("\n[4/4] 恢复摘要"))
                 print(tr("项目：{project}\n操作：继续原负责人和未完事项；保留任务、模型与现有窗口。", project=project))
                 print(tr("宿主：{host}", host=HOST_LABELS[host]))
@@ -334,7 +415,7 @@ def run(*, default_profile: str = "aris") -> Selection | None:
                     arguments += ["--host", host]
                 return Selection(arguments, False, True, ui.language)
 
-            host = select_workbench(available, host_choices.get(project))
+            host = "herdr" if web_project is not None else select_workbench(available, host_choices.get(project))
             host_choices[project] = host
             if host != "herdr" and not available.get(host):
                 dependency_summary(available, host)
@@ -447,8 +528,14 @@ def run(*, default_profile: str = "aris") -> Selection | None:
                     arguments += ["--write-scope", f"{role}=outputs/{role}", "--role-task", f"{role}={collaborator_waiting}"]
             return Selection(arguments, not project.exists(), ui_language=ui.language)
         except Back:
-            print(tr("\n返回项目选择；此前未启动会话或写入项目。"))
+            if web_project is not None:
+                print("\n返回启动选项。")
+            else:
+                print(tr("\n返回项目选择；此前未启动会话或写入项目。"))
         except (OSError, ValueError) as exc:
+            if web_project is not None:
+                print(f"无法读取项目：{exc}")
+                return None
             print(tr("无法读取这个项目：{error}。请重新选择，或 q 取消。", error=exc))
 
 

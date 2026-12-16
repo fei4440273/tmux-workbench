@@ -2,81 +2,248 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <title>tmux · 工作台</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2358e3be'/%3E%3Cpath d='M7 9l7 7-7 7m10-1h8' fill='none' stroke='%230b1016' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/xterm.js" defer></script>
   <script src="/vendor/addon-fit.js" defer></script>
+  <script src="/scroll.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="prompt" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m10-1h6"/></symbol>
+    <symbol id="shell" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V8a5 5 0 0 1 10 0v2m-5 4v3"/></symbol>
+    <symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/></symbol>
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-1a7 6 0 0 1 14 0v1M16 4a4 4 0 0 1 0 8m2 3a6 6 0 0 1 4 6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="search-icon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m8 5 7 7-7 7"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 16 0M20 15a8.5 8.5 0 0 1-16 0"/></symbol>
+    <symbol id="sidebar-icon" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+    <symbol id="research" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7L4 19a1.5 1.5 0 0 0 1.5 2h13a1.5 1.5 0 0 0 1.5-2l-6-9V3M7 15h10"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m0-8h11m-5-5 5 5-5 5"/></symbol>
+    <symbol id="maximize" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
+    <symbol id="restore" viewBox="0 0 24 24"><path d="M8 4v5H3m18 0h-5V4M8 20v-5H3m18 0h-5v5"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
+  </svg>
   <div id="toast" role="status" aria-live="polite" hidden></div>
-  <main id="auth-screen" class="auth-screen">
-    <div class="auth-intro">
-      <div class="brand"><span class="brand-icon">›_</span> tmux <span class="brand-light">工作台</span></div>
-      <span class="eyebrow">YOUR SESSIONS, CONNECTED.</span>
-      <h1>一个入口，<br>连接每一份工作。</h1>
-      <p>在浏览器里继续你的终端任务。<br>切换会话、运行命令，随时离开，随时回来。</p>
-      <div class="terminal-preview" aria-hidden="true"><div class="dots">● ● ● <span>workspace / tmux</span></div><pre><span class="mint">❯</span> tmux list-sessions
-<span class="muted">  research     1 window
-  development  2 windows
-  experiments  1 window</span>
-
-<span class="mint">❯</span> <span class="cursor">▌</span></pre></div>
-      <div class="intro-foot"><span class="live-dot"></span> 工作持续运行，连接随时恢复</div>
-    </div>
-    <section class="auth-card" aria-label="账号访问">
-      <div class="card-symbol">⌘</div>
-      <h2 id="auth-title">欢迎回来</h2>
-      <p id="auth-subtitle" class="muted">登录，继续你的工作。</p>
-      <form id="auth-form">
+  <main id="auth-screen" class="auth-screen" hidden>
+    <section class="intro">
+      <div class="brand"><svg class="mark"><use href="#prompt"/></svg>tmux <span>工作台</span></div>
+      <div class="intro-title"><h1>随时回到<br>你的终端<span>_</span></h1>
+        <p>关闭浏览器后，会话和任务仍在主机上运行。</p>
+      </div>
+      <svg id="terrain" viewBox="0 0 900 540" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="tide" x1="0" x2="1" y1="0" y2="0.1">
+          <stop stop-color="#2481ab"/><stop offset=".36" stop-color="#45d6bf"/><stop offset=".66" stop-color="#79f1c5"/><stop offset="1" stop-color="#168493"/>
+        </linearGradient></defs>
+      </svg>
+    </section>
+    <section class="login-panel" aria-label="工作台账号">
+      <form id="auth-form" aria-labelledby="auth-title" method="post">
+        <h2 id="auth-title">登录工作台</h2>
+        <p class="auth-subtitle" id="auth-subtitle">使用工作台账号继续你的会话</p>
+        <p id="auth-result" role="status" hidden></p>
         <label for="username">用户名</label>
-        <input id="username" name="username" autocomplete="username" required minlength="2" maxlength="32" pattern="[a-zA-Z0-9_-]{2,32}" placeholder="输入用户名">
+        <div class="field"><svg><use href="#person"/></svg>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="32" placeholder="输入用户名">
+        </div>
         <label for="password">密码</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
-        <div id="confirm-field" hidden><label for="confirm-password">确认密码</label><input id="confirm-password" type="password" autocomplete="new-password" placeholder="再次输入密码"></div>
-        <p id="auth-error" class="form-error" aria-live="polite"></p>
-        <button id="auth-submit" type="submit" class="primary wide">登录</button>
+        <div class="field"><svg><use href="#key"/></svg>
+          <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512" placeholder="输入密码">
+          <button id="show-password" type="button" class="icon" aria-label="显示密码" aria-pressed="false" title="显示密码"><svg><use href="#eye"/></svg></button>
+        </div>
+        <p id="auth-error" class="form-error" role="alert"></p>
+        <button id="auth-submit" type="submit" class="primary wide">登录 <svg><use href="#arrow"/></svg></button>
+        <div class="auth-switch">还没有账号？<button id="auth-switch" type="button">申请注册</button></div>
+        <details class="login-help"><summary>无法登录？</summary>
+          <p>新账号需要管理员审核通过才能登录。忘记密码或账号被停用时，请联系管理员。</p>
+        </details>
       </form>
-      <p class="switch-auth"><span id="auth-switch-label">还没有账号？</span> <button id="auth-switch" class="text-button" type="button">注册账号</button></p>
-      <p class="auth-foot" id="auth-foot">仅限已获授权的用户访问</p>
+      <form id="register-form" aria-labelledby="register-title" method="post" hidden>
+        <h2 id="register-title">申请注册</h2>
+        <p class="auth-subtitle">管理员审核通过后即可登录独立工作区。</p>
+        <label for="register-username">用户名</label>
+        <div class="field"><svg><use href="#person"/></svg>
+          <input id="register-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="username-rules" required maxlength="24" placeholder="例如 lin_01">
+        </div>
+        <p id="username-rules" class="field-hint">3–24 位，以小写字母开头，可含数字、下划线和短横线。</p>
+        <label for="register-password">密码</label>
+        <div class="field"><svg><use href="#key"/></svg>
+          <input id="register-password" name="password" type="password" autocomplete="new-password" required maxlength="128" placeholder="12–128 位">
+        </div>
+        <label for="confirm-password">确认密码</label>
+        <div class="field"><svg><use href="#key"/></svg>
+          <input id="confirm-password" type="password" autocomplete="new-password" required maxlength="128" placeholder="再次输入密码">
+        </div>
+        <label for="register-note">申请说明 <small>选填，最多 120 字</small></label>
+        <textarea id="register-note" name="note" rows="2" maxlength="120" placeholder="简述身份和用途，请勿填写密码"></textarea>
+        <p id="register-error" class="form-error" role="alert"></p>
+        <button id="register-submit" type="submit" class="primary wide">提交申请 <svg><use href="#arrow"/></svg></button>
+        <div class="auth-switch">已有账号？<button id="back-to-login" type="button">返回登录</button></div>
+      </form>
     </section>
   </main>
 
   <div id="workspace" class="workspace" hidden>
-    <aside class="sidebar">
-      <div class="brand"><span class="brand-icon">›_</span> tmux <span class="brand-light">工作台</span></div>
-      <div class="sidebar-label">工作空间 <span id="session-count" class="count">0</span></div>
-      <div class="target-picker"><label for="target-select">机器 / 系统账号</label><select id="target-select" disabled></select></div>
-      <button id="new-session" class="primary wide" aria-label="新建会话">＋ 新建会话</button>
-      <input id="search" class="search" aria-label="搜索会话" placeholder="⌕  搜索会话…" type="search">
-      <div id="session-list" class="session-list" aria-label="tmux 会话列表"></div>
-      <p id="list-message" class="list-message" aria-live="polite"></p>
+    <button id="scrim" aria-label="收起侧栏" tabindex="-1"></button>
+    <aside class="sidebar" id="sidebar" aria-label="工作台导航">
+      <div class="brand"><svg class="mark"><use href="#prompt"/></svg>tmux <span>工作台</span>
+        <button id="close-sidebar" class="icon" aria-label="收起侧栏"><svg><use href="#close"/></svg></button>
+      </div>
+      <div class="target-picker" hidden><select id="target-select" aria-label="选择主机" disabled></select></div>
+      <button id="new-session" class="primary wide" disabled><svg><use href="#plus"/></svg>新建会话</button>
+      <div class="field search"><svg><use href="#search-icon"/></svg>
+        <input id="search" aria-label="搜索会话" placeholder="搜索会话" type="search" autocomplete="off">
+        <kbd title="Ctrl + K 或 ⌘ + K">Ctrl K</kbd>
+      </div>
+      <div class="sidebar-label">会话列表 <span id="session-count">0</span>
+        <button id="refresh-button" class="icon" title="刷新会话" aria-label="刷新会话"><svg><use href="#refresh"/></svg></button>
+      </div>
+      <nav id="session-list" class="session-list" aria-label="tmux 会话"></nav>
+      <p id="list-message" aria-live="polite"></p>
       <div class="sidebar-bottom">
-        <a class="menu-button aris-link" href="/superaris">⌘ <span>ARIS 研究工作台</span></a>
-        <button id="users-button" class="menu-button" hidden>♙ <span>用户管理</span><span id="pending-badge" class="count" hidden></span></button>
-        <button id="password-button" class="menu-button">⚙ <span>修改密码</span></button>
-        <div class="account"><span id="avatar" class="avatar"></span><div><strong id="account-name"></strong><small id="account-role"></small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">↪</button></div>
+        <a class="aris-link" href="/superaris"><svg><use href="#research"/></svg>ARIS 研究工作台<svg><use href="#chevron"/></svg></a>
+        <button id="users-button" aria-haspopup="dialog" hidden>
+          <svg><use href="#people"/></svg>用户管理<span id="pending-badge" hidden></span><svg><use href="#chevron"/></svg>
+        </button>
+        <div class="account">
+          <span id="avatar"></span><div><strong id="account-name"></strong><small id="account-role"></small></div>
+          <button id="password-button" class="icon" title="修改密码" aria-label="修改密码"><svg><use href="#key"/></svg></button>
+          <button id="logout" class="icon" title="退出登录" aria-label="退出登录"><svg><use href="#exit"/></svg></button>
+        </div>
       </div>
     </aside>
-    <main class="work-main">
-      <header class="topbar"><span class="breadcrumb">工作空间 <span>/</span> <strong id="target-label">会话终端</strong></span><span class="topbar-right"><span class="live-dot"></span> tmux workspace</span></header>
-      <section id="empty-state" class="empty-state"><div class="empty-icon">›_</div><h1 id="empty-title">还没有 tmux 会话</h1><p id="empty-description">新建一个会话，开始你的工作。</p><button id="empty-create" class="primary">＋ 创建第一个会话</button></section>
-      <section id="terminal-panel" class="terminal-panel" hidden>
-        <div class="session-heading"><div><div class="eyebrow">TERMINAL SESSION</div><h1 id="current-name"></h1><p id="current-meta" class="muted"></p></div><div class="session-actions"><button id="connect-button" class="secondary">断开</button><button id="delete-button" class="danger-quiet" aria-label="删除会话">删除会话</button></div></div>
-        <div class="terminal-card"><div class="terminal-toolbar"><div class="dots">● ● ●</div><span id="terminal-title"></span><span id="connection-status" class="connection-status">连接中</span><div class="terminal-tools" aria-label="终端显示设置"><button id="font-smaller" type="button" aria-label="缩小终端字号" title="缩小字号">A−</button><button id="font-size" type="button" aria-label="恢复默认字号" title="恢复默认字号">12px</button><button id="font-larger" type="button" aria-label="放大终端字号" title="放大字号">A＋</button><button id="expand-terminal" type="button" aria-label="放大终端" aria-pressed="false" title="放大终端，Esc 还原">放大</button></div></div><div id="terminal" class="terminal-host"></div></div>
-        <footer class="terminal-footer"><span id="terminal-help"></span><span id="terminal-size"></span></footer>
+    <main class="work-main" id="work-main">
+      <header class="topbar">
+        <button id="toggle-sidebar" class="icon" title="切换侧栏" aria-label="切换侧栏" aria-controls="sidebar" aria-expanded="true"><svg><use href="#sidebar-icon"/></svg></button>
+        <span class="divider"></span><span class="crumb">终端 <svg><use href="#chevron"/></svg></span>
+        <h1 id="current-name">工作空间</h1>
+        <div id="session-actions" hidden>
+          <button id="connect-button" title="断开终端连接"><span id="connection-status" role="status">连接中</span><span id="connect-label">断开</span></button>
+          <span class="divider"></span>
+          <button id="settings-button" class="icon" aria-label="滚动和字号设置" title="滚动和字号设置" aria-expanded="false" aria-controls="settings"><svg><use href="#sliders"/></svg></button>
+          <button id="expand-terminal" class="icon" aria-label="专注模式" aria-pressed="false" title="专注模式"><svg><use href="#maximize"/></svg></button>
+          <button id="more-button" class="icon" aria-label="会话操作" title="会话操作" aria-expanded="false" aria-controls="session-menu"><svg viewBox="0 0 24 24"><path stroke-width="3.5" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
+          <section id="settings" class="popup" aria-label="终端偏好" hidden>
+            <div class="setting-row">终端字号<div class="segments"><button id="font-smaller" aria-label="减小字号">A−</button><button id="font-size" title="重置字号" aria-label="重置字号">14px</button><button id="font-larger" aria-label="增大字号">A+</button></div></div>
+            <div class="setting-row">滚轮速度<div class="segments" id="wheel-speeds"><button data-speed="slow">慢速</button><button data-speed="normal">标准</button><button data-speed="fast">快速</button></div></div>
+            <p>设置会保存在当前浏览器中。</p>
+          </section>
+          <section id="session-menu" class="popup" aria-label="会话信息与操作" hidden>
+            <p id="current-meta"></p>
+            <p class="cwd-label">当前窗格工作目录</p>
+            <code id="current-path" dir="ltr"></code>
+            <button id="delete-button"><svg><use href="#trash"/></svg>删除会话</button>
+          </section>
+        </div>
+      </header>
+      <section id="empty-state" class="empty-state">
+        <svg class="empty-art" viewBox="0 0 200 120" aria-hidden="true">
+          <g stroke="#304552" fill="#111e29" stroke-width="1.5">
+            <rect x="57" y="18" width="104" height="70" rx="9" transform="rotate(10 109 53)"/>
+            <rect x="41" y="24" width="112" height="78" rx="9" fill="#132830" transform="rotate(-6 97 63)"/>
+            <rect x="48" y="32" width="111" height="76" rx="9" fill="#101c25" stroke="#487879"/>
+            <path d="M48 52h111"/><path d="M59 42h.1M66 42h.1M73 42h.1" stroke-width="3" stroke="#64858e"/>
+            <path d="M72 67l11 10-11 10m20-1h18" stroke-width="3" stroke="#58e3be"/>
+            <path d="M19 71h10m-5-5v10m147-42h12m-6-6v12M38 13h6m-3-3v6" stroke="#487879"/>
+          </g>
+        </svg>
+        <h2 id="empty-title">正在读取会话</h2>
+        <p id="empty-description"></p>
+        <button id="empty-create" class="primary" disabled><svg><use href="#plus"/></svg>新建会话</button>
       </section>
-      <footer class="workspace-foot"><span>会话自动保存运行状态</span><button id="refresh-button" class="text-button">刷新列表 ↻</button></footer>
+      <section id="terminal-panel" hidden aria-label="会话终端"><div id="terminal"></div></section>
+      <footer class="work-foot"><svg><use href="#monitor"/></svg><span id="target-label"></span>
+        <span class="hint">Shift + 拖动选取 · Ctrl + Shift + C 复制</span><span id="terminal-size"></span>
+      </footer>
     </main>
   </div>
 
-  <dialog id="create-dialog"><form id="create-form"><div class="dialog-heading"><h2>新建会话</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p id="create-target" class="muted">创建后自动连接到新的终端。</p><label for="session-name">会话名称</label><input id="session-name" required maxlength="64" placeholder="例如 research 或 开发环境"><p class="field-hint">文字、数字、空格、下划线或短横线，最多 64 位。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="primary" type="submit">创建并连接</button></div></form></dialog>
-  <dialog id="delete-dialog"><form id="delete-form"><div class="dialog-heading"><h2>删除会话</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p>确定删除 <strong id="delete-name"></strong>？</p><p class="muted">会话内运行的任务将被终止。此操作无法撤销。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="danger" type="submit">确认删除</button></div></form></dialog>
-  <dialog id="password-dialog"><form id="password-form"><div class="dialog-heading"><h2>修改密码</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><label for="old-password">当前密码</label><input id="old-password" type="password" autocomplete="current-password" required><label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required><p class="field-hint">修改后所有设备需要重新登录。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="primary" type="submit">保存密码</button></div></form></dialog>
-  <dialog id="users-dialog" class="users-dialog"><div class="dialog-heading"><h2>用户管理</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p class="permission-notice">批准后还需分配机器或系统账号。终端沿用该系统账号的权限，请仅授权可信人员。</p><div id="users-list"></div></dialog>
+  <dialog id="create-dialog" aria-labelledby="create-title">
+    <form id="create-form">
+      <div class="dialog-heading"><h2 id="create-title">新建会话</h2><button type="button" class="close-dialog icon" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+      <p id="create-target"></p><label for="session-name">会话名称</label>
+      <input id="session-name" required maxlength="64" autocomplete="off" placeholder="例如 模型训练" autofocus>
+      <p class="field-hint">支持中英文、数字、空格、连字符和下划线。</p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit" class="primary">创建并连接</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <form id="delete-form"><h2 id="delete-title">删除会话？</h2>
+      <p>将终止 <strong id="delete-name"></strong> 中的全部任务，此操作无法撤销。</p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog" autofocus>取消</button><button type="submit" class="danger">确认删除</button></div>
+    </form>
+  </dialog>
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <form id="password-form">
+      <div class="dialog-heading"><h2 id="password-title">修改密码</h2><button type="button" class="close-dialog icon" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+      <label for="old-password">当前密码</label><input id="old-password" type="password" autocomplete="current-password" required autofocus>
+      <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" placeholder="12–128 位" required>
+      <p class="field-hint">保存后，所有设备都需要重新登录。</p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button type="submit" class="primary">保存密码</button></div>
+    </form>
+  </dialog>
+  <dialog id="users-dialog" aria-labelledby="users-title">
+    <div class="dialog-heading">
+      <h2 id="users-title">用户管理</h2>
+      <button id="users-refresh" class="icon" title="刷新用户" aria-label="刷新用户"><svg><use href="#refresh"/></svg></button>
+      <button class="close-dialog icon" aria-label="关闭"><svg><use href="#close"/></svg></button>
+    </div>
+    <div class="user-filters">
+      <div class="field"><svg><use href="#search-icon"/></svg>
+        <input id="users-search" type="search" aria-label="搜索用户名" placeholder="搜索用户名" autocomplete="off">
+      </div>
+      <select id="users-filter" aria-label="按账号状态筛选">
+        <option value="">全部账号</option>
+        <option value="pending">待审核</option>
+        <option value="active">已启用</option>
+        <option value="disabled">已禁用</option>
+        <option value="rejected">已拒绝</option>
+      </select>
+    </div>
+    <p id="users-message" role="status"></p>
+    <div id="users-list" aria-label="用户列表"></div>
+  </dialog>
+  <template id="user-template">
+    <article class="user-row">
+      <div class="user-info">
+        <div class="user-summary"><strong></strong><span class="user-status"></span><span class="user-online" hidden>已登录</span></div>
+        <p class="user-note" hidden></p>
+        <small class="user-time"></small>
+      </div>
+      <div class="user-actions"></div>
+    </article>
+  </template>
+  <dialog id="user-action-dialog" aria-labelledby="user-action-title" aria-describedby="user-action-details">
+    <form id="user-action-form" method="post">
+      <h2 id="user-action-title"></h2>
+      <p id="user-action-details"></p>
+      <fieldset id="reset-fields" hidden disabled>
+        <label for="reset-password">新密码</label>
+        <input id="reset-password" type="password" autocomplete="new-password" required maxlength="128" placeholder="12–128 位">
+        <label for="reset-confirm">确认新密码</label>
+        <input id="reset-confirm" type="password" autocomplete="new-password" required maxlength="128" placeholder="再次输入新密码">
+      </fieldset>
+      <p class="form-error" id="user-action-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button id="user-action-cancel" type="button" class="secondary close-dialog" autofocus>取消</button>
+        <button id="user-action-submit" type="submit" class="primary">确认</button>
+      </div>
+    </form>
+  </dialog>
+  <template id="session-template">
+    <button class="session-item"><svg><use href="#shell"/></svg><span><strong></strong><small></small></span><i></i></button>
+  </template>
 </body>
 </html>

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 let user = null;
 let csrf = '';
-let registering = false;
+
 let sessions = [];
 let selected = null;
 let terminal = null;
@@ -12,14 +12,15 @@ let generation = 0;
 let reconnectTimer;
 let toastTimer;
 let polling = null;
+let pendingRefresh = false;
 let targets = [];
 let currentTarget = null;
 let workspaceGeneration = 0;
 let createTarget = null;
 let deleteTarget = null;
-let terminalFontSize = 12;
+let terminalFontSize = 14;
 
-function defaultFontSize() { return innerWidth < 720 ? 11 : 12; }
+function defaultFontSize() { return innerWidth < 720 ? 12 : 14; }
 function loadFontSize() {
   try {
     const saved = Number(localStorage.getItem(`tmux-font-size-${user.id}`));
@@ -37,12 +38,13 @@ function setFontSize(size) {
   try { localStorage.setItem(`tmux-font-size-${user.id}`, terminalFontSize); } catch {}
   updateFontControls();
   if (terminal) terminal.options.fontSize = terminalFontSize;
-  requestAnimationFrame(() => { fitTerminal(); terminal?.focus(); });
+  requestAnimationFrame(fitTerminal);
 }
 function expandTerminal(expanded) {
   document.body.classList.toggle('terminal-expanded', expanded);
-  $('expand-terminal').textContent = expanded ? '还原' : '放大';
-  $('expand-terminal').setAttribute('aria-label', expanded ? '还原终端' : '放大终端');
+  $('expand-terminal').querySelector('use').setAttribute('href', expanded ? '#restore' : '#maximize');
+  $('expand-terminal').title = expanded ? '退出专注模式 (Esc)' : '专注模式';
+  $('expand-terminal').setAttribute('aria-label', $('expand-terminal').title);
   $('expand-terminal').setAttribute('aria-pressed', String(expanded));
   requestAnimationFrame(() => { fitTerminal(); terminal?.focus(); });
 }
@@ -72,36 +74,87 @@ async function api(path, { method = 'GET', body, quiet = false } = {}) {
   return data;
 }
 
-function authMode(value) {
-  registering = value;
-  $('auth-title').textContent = value ? '创建账号' : '欢迎回来';
-  $('auth-subtitle').textContent = value ? '提交申请，待管理员批准后即可登录。' : '登录，继续你的工作。';
-  $('auth-submit').textContent = value ? '提交注册' : '登录';
-  $('auth-switch').textContent = value ? '已有账号' : '注册账号';
-  $('auth-switch-label').textContent = value ? '已经有账号？' : '还没有账号？';
-  $('auth-foot').textContent = value ? '用户名 2–32 位' : '仅限已获授权的用户访问';
-  $('confirm-field').hidden = !value;
-  $('confirm-password').required = value;
-  $('password').autocomplete = value ? 'new-password' : 'current-password';
-  $('auth-error').textContent = '';
+function drawTerrain() {
+  const terrain = $('terrain');
+  if (terrain.childElementCount > 1) return;
+  // A single static illustration. No animation or resize work while connected.
+  const lines = document.createDocumentFragment();
+  for (let i = 0; i < 66; i++) {
+    const path = document.createElementNS(terrain.namespaceURI, 'path');
+    const t = i / 65;
+    const y = 230 + 320 * t;
+    path.setAttribute('d', `M-10 ${y} C180 ${y-210*t-90} 320 ${480-420*t} 515 ${200+125*t} S750 ${45+690*t} 920 ${115+260*t}`);
+    path.setAttribute('opacity', (.14 + .65 * Math.sin((1-t) * 2)).toFixed(2));
+    lines.append(path);
+  }
+  terrain.append(lines);
 }
-$('auth-switch').addEventListener('click', () => authMode(!registering));
+
+function revealPassword(show) {
+  $('password').type = show ? 'text' : 'password';
+  const toggle = $('show-password');
+  toggle.setAttribute('aria-pressed', String(show));
+  toggle.title = show ? '隐藏密码' : '显示密码';
+  toggle.setAttribute('aria-label', toggle.title);
+}
+function passwordIssue(password, confirmation) {
+  if (password.length < 12 || password.length > 128) return '密码长度应为 12–128 位。';
+  if (password !== confirmation) return '两次输入的密码不一致，请重新确认。';
+  return '';
+}
+function switchAuth(register, name = '', message = '') {
+  $('auth-form').hidden = register;
+  $('register-form').hidden = !register;
+  $('auth-form').reset();
+  $('register-form').reset();
+  document.querySelector('.login-help').open = false;
+  revealPassword(false);
+  $('auth-result').hidden = !message;
+  $('auth-result').textContent = message;
+  $('register-error').textContent = '';
+  $('auth-error').textContent = '';
+  const field = register ? $('register-username') : $('username');
+  field.value = name;
+  if (!matchMedia('(pointer: coarse)').matches) field.focus();
+}
+$('auth-switch').addEventListener('click', () => switchAuth(true, $('username').value.trim()));
+$('back-to-login').addEventListener('click', () => switchAuth(false, $('register-username').value.trim()));
+$('register-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('register-submit').disabled) return;
+  const username = $('register-username').value.trim().toLowerCase();
+  const password = $('register-password').value;
+  const issue = /^[a-z][a-z0-9_-]{2,23}$/.test(username)
+    ? passwordIssue(password, $('confirm-password').value)
+    : '请以字母开头，使用 3–24 位英文字母、数字、下划线或短横线。';
+  $('register-error').textContent = issue;
+  if (issue) return;
+  $('register-submit').disabled = $('back-to-login').disabled = true;
+  try {
+    const body = { username, password, note: $('register-note').value.trim() };
+    const result = await api('/api/register', { method: 'POST', quiet: true, body });
+    switchAuth(false, username, result.message || '申请已提交，请等待管理员审核。');
+  } catch (error) {
+    $('register-error').textContent = error.message;
+  } finally { $('register-submit').disabled = $('back-to-login').disabled = false; }
+});
+$('show-password').addEventListener('click', () => revealPassword($('password').type === 'password'));
 $('auth-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (registering && $('password').value !== $('confirm-password').value) {
-    $('auth-error').textContent = '两次输入的密码不一致';
-    return;
-  }
-  $('auth-submit').disabled = true;
+  if ($('auth-submit').disabled) return;
+  $('auth-submit').disabled = $('auth-switch').disabled = true;
+  $('auth-result').hidden = true;
   $('auth-error').textContent = '';
   try {
-    const data = await api(registering ? '/api/register' : '/api/login', {
-      method: 'POST', quiet: true, body: { username: $('username').value, password: $('password').value }
-    });
-    if (registering) { toast(data.message); $('password').value = ''; $('confirm-password').value = ''; }
-    else { $('auth-form').reset(); await showWorkspace(data); }
-  } catch (error) { $('auth-error').textContent = error.message; }
-  finally { $('auth-submit').disabled = false; }
+    const body = { username: $('username').value.trim(), password: $('password').value };
+    const data = await api('/api/login', { method: 'POST', quiet: true, body });
+    $('auth-form').reset();
+    revealPassword(false);
+    await showWorkspace(data);
+  } catch (error) {
+    if (user) showAuth();
+    $('auth-error').textContent = error.message;
+  } finally { $('auth-submit').disabled = $('auth-switch').disabled = false; }
 });
 
 function showAuth() {
@@ -115,17 +168,32 @@ function showAuth() {
   $('target-select').replaceChildren();
   $('session-count').textContent = '0';
   $('target-label').textContent = '会话终端';
+  $('target-label').removeAttribute('title');
+  $('current-name').removeAttribute('title');
+  $('current-name').textContent = '工作空间';
+  for (const id of ['account-name', 'account-role', 'avatar', 'current-meta', 'current-path', 'list-message', 'create-target', 'delete-name']) {
+    $(id).textContent = '';
+  }
+  $('search').value = '';
+  $('create-form').reset();
   expandTerminal(false);
   disconnect();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  clearUserManager();
+  $('password-form').reset();
   if (terminal) { terminal.dispose(); terminal = null; }
+  fitAddon = null;
   user = null;
   csrf = '';
   selected = null;
   sessions = [];
   $('workspace').hidden = true;
   $('auth-screen').hidden = false;
-  authMode(false);
+  closePopups();
+  syncSidebar(false);
+  drawTerrain();
+  document.title = 'tmux · 工作台';
+  switchAuth(false);
 }
 async function showWorkspace(data) {
   const view = new URLSearchParams(location.search).get('view');
@@ -145,6 +213,9 @@ async function showWorkspace(data) {
   $('account-role').textContent = user.role === 'admin' ? '管理员' : '普通用户';
   $('avatar').textContent = user.username.slice(0, 2);
   $('users-button').hidden = user.role !== 'admin';
+  if (user.role === 'admin') refreshUsers();
+  $('new-password').maxLength = user.role === 'admin' ? 512 : 128;
+  syncSidebar(false);
   $('new-session').disabled = true;
   $('empty-create').disabled = true;
   $('target-select').disabled = true;
@@ -157,6 +228,7 @@ async function showWorkspace(data) {
     return option;
   }));
   $('target-select').disabled = !targets.length;
+  $('target-select').parentElement.hidden = targets.length < 2;
   let saved;
   try { saved = localStorage.getItem(`tmux-target-${user.id}`); } catch {}
   if (targets.length) await switchTarget(targets.find(t => t.id === saved)?.id ?? targets[0].id);
@@ -166,7 +238,7 @@ async function showWorkspace(data) {
     $('empty-title').textContent = '暂无可访问的机器或账号';
     $('empty-description').textContent = '请联系管理员分配系统账号。';
   }
-  if (user?.role === 'admin') refreshBadge();
+
 }
 function savedSelection() { try { return localStorage.getItem(`tmux-selection-${user.id}-${currentTarget.id}`); } catch { return null; } }
 function saveSelection(id) { try { localStorage.setItem(`tmux-selection-${user.id}-${currentTarget.id}`, id); } catch {} }
@@ -186,6 +258,9 @@ async function switchTarget(id) {
   for (const name of ['create-dialog', 'delete-dialog']) if ($(name).open) $(name).close();
   $('target-select').value = id;
   $('target-label').textContent = target.label;
+  $('target-label').title = target.label;
+  $('session-actions').hidden = true;
+  $('terminal-size').textContent = '';
   $('search').value = '';
   $('session-count').textContent = '0';
   $('list-message').textContent = '';
@@ -201,17 +276,22 @@ async function switchTarget(id) {
 $('target-select').addEventListener('change', () => switchTarget($('target-select').value));
 
 async function refreshSessions(initial = false) {
-  if (!user || !currentTarget || polling === workspaceGeneration) return;
+  if (!user || !currentTarget) return;
+  if (polling === workspaceGeneration) {
+    pendingRefresh = true;
+    return;
+  }
+  pendingRefresh = false;
   const context = workspaceGeneration;
   const target = currentTarget;
   polling = context;
   try {
     const data = await api(targetPath('/api/sessions', target.id), { quiet: true });
     if (!user || context !== workspaceGeneration) return;
+    const changed = JSON.stringify(sessions) !== JSON.stringify(data.sessions);
     sessions = data.sessions;
     $('session-count').textContent = sessions.length;
-    $('list-message').textContent = '';
-    renderSessions();
+    if (changed || initial || $('list-message').dataset.error) renderSessions();
     if (selected && !sessions.some(s => s.id === selected.id && s.key === selected.key)) {
       expandTerminal(false);
       disconnect(); selected = null;
@@ -221,88 +301,124 @@ async function refreshSessions(initial = false) {
       selectSession(sessions.find(s => s.id === savedSelection()) ?? sessions[0]);
     } else if (selected) {
       selected = sessions.find(s => s.key === selected.key);
-      updateHeading();
+      if (changed) updateHeading();
     }
     $('empty-state').hidden = !!selected;
     $('terminal-panel').hidden = !selected;
     if (!sessions.length) {
-      $('empty-title').textContent = '还没有 tmux 会话';
-      $('empty-description').textContent = `在 ${target.label} 新建会话，开始你的工作。`;
+      $('current-name').textContent = '工作空间';
+      $('session-actions').hidden = true;
+      $('terminal-size').textContent = '';
+      document.title = 'tmux · 工作台';
+      closePopups();
+      $('empty-title').textContent = '还没有会话';
+      $('empty-description').textContent = '创建第一个终端会话，断开后也能随时回来。';
     }
     if (initial) fitTerminal();
   } catch (error) {
     if (user && context === workspaceGeneration) {
-      $('list-message').textContent = '列表暂时不可用：' + error.message;
+      $('list-message').dataset.error = 'true';
+      $('list-message').textContent = '列表暂时不可用，点击刷新重试';
       if (!selected) { $('empty-title').textContent = '无法读取会话'; $('empty-description').textContent = `${target.label}：${error.message}`; }
     }
   }
-  finally { if (polling === context) polling = null; }
+  finally {
+    if (polling === context) {
+      polling = null;
+      if (pendingRefresh) refreshSessions();
+    }
+  }
 }
 function renderSessions() {
-  const query = $('search').value.toLocaleLowerCase();
+  const query = $('search').value.trim().toLocaleLowerCase();
+  const list = $('session-list');
   const visible = sessions.filter(s => s.name.toLocaleLowerCase().includes(query));
-  const fragment = document.createDocumentFragment();
-  for (const session of visible) {
-    const button = document.createElement('button');
-    button.className = 'session-item' + (selected?.key === session.key ? ' selected' : '');
+  const buttons = new Map([...list.children].map(button => [button.dataset.key, button]));
+  const keys = new Set(visible.map(s => s.key));
+  for (const [key, button] of buttons) if (!keys.has(key)) button.remove();
+  visible.forEach((session, index) => {
+    let button = buttons.get(session.key);
+    if (!button) {
+      button = $('session-template').content.firstElementChild.cloneNode(true);
+      button.dataset.key = session.key;
+      button.addEventListener('click', () => {
+        const item = sessions.find(s => s.key === button.dataset.key);
+        if (!item) return;
+        syncSidebar(false);
+        selectSession(item);
+        terminal?.focus();
+      });
+    }
+    const active = selected?.key === session.key;
+    button.classList.toggle('selected', active);
+    const connected = active && socket?.readyState === WebSocket.OPEN;
+    button.classList.toggle('attached', connected || !!session.attached);
+    button.setAttribute('aria-current', String(active));
     button.setAttribute('aria-label', '连接会话 ' + session.name);
-    const symbol = document.createElement('span');
-    symbol.className = 'session-symbol'; symbol.textContent = '›_';
-    const copy = document.createElement('span'); copy.className = 'session-copy';
-    const name = document.createElement('strong'); name.textContent = session.name; name.title = session.name;
-    const details = document.createElement('small'); details.textContent = `${session.windows} 个窗口 · ${session.attached ? session.attached + ' 个连接' : '后台运行'}`;
-    const dot = document.createElement('span'); dot.className = 'session-dot';
-    copy.append(name, details); button.append(symbol, copy, dot);
-    button.addEventListener('click', () => selectSession(session));
-    fragment.append(button);
-  }
-  $('session-list').replaceChildren(fragment);
-  if (sessions.length && !visible.length) $('list-message').textContent = '没有匹配的会话';
+    button.title = session.name;
+    button.querySelector('strong').textContent = session.name;
+    const state = connected ? '已连接' : session.attached ? session.attached + ' 个连接' : '后台运行';
+    button.querySelector('small').textContent = `${session.windows} 个窗口 · ${state}`;
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] || null);
+  });
+  delete $('list-message').dataset.error;
+  $('list-message').textContent = visible.length ? '' : query ? '没有匹配的会话' : '暂无会话';
 }
-$('search').addEventListener('input', () => { $('list-message').textContent = ''; renderSessions(); });
+$('search').addEventListener('input', renderSessions);
+$('search').addEventListener('keydown', event => {
+  if (!event.isComposing && event.key === 'Enter') $('session-list').firstElementChild?.click();
+});
 
 function updateHeading() {
   $('current-name').textContent = selected.name;
-  $('current-meta').textContent = `${selected.id} · ${selected.windows} 个窗口 · 创建于 ${new Date(selected.created * 1000).toLocaleString('zh-CN')}`;
-  $('terminal-title').textContent = currentTarget.label + ' / ' + selected.name;
+  $('current-name').title = selected.name;
+  $('current-path').textContent = selected.cwd || '暂时无法读取';
+  $('current-meta').textContent = `${selected.windows} 个窗口 · ${new Date(selected.created * 1000).toLocaleDateString('zh-CN')} 创建`;
   document.title = selected.name + ' · tmux 工作台';
 }
+window.WorkbenchKeys.install(() => user && selected ? terminal : null, toast);
 function selectSession(session) {
   if (selected?.key === session.key && socket && [WebSocket.CONNECTING, WebSocket.OPEN].includes(socket.readyState)) return;
   disconnect();
   if (terminal) { terminal.dispose(); terminal = null; }
   selected = session;
+  $('session-actions').hidden = false;
   saveSelection(session.id);
   $('empty-state').hidden = true;
   $('terminal-panel').hidden = false;
   updateHeading();
   renderSessions();
   terminal = new Terminal({
-    cursorBlink: true, fontSize: terminalFontSize,
+    cursorBlink: true, fontSize: terminalFontSize, lineHeight: 1.14,
     fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
     scrollback: 100000, allowProposedApi: false, macOptionClickForcesSelection: true,
-    theme: { background: '#12161e', foreground: '#d9e1ee', cursor: '#a8e9c0', selectionBackground: '#647b7877', black: '#343f50', green: '#a8e9c0', brightGreen: '#c3f4d3', blue: '#8caef0', brightBlue: '#a5c3ff', red: '#f58b95', yellow: '#e8ca8c' }
+    theme: { background: '#090e14', foreground: '#deebf4', cursor: '#58e3be', selectionBackground: '#647b7877', black: '#343f50', green: '#a8e9c0', brightGreen: '#c3f4d3', blue: '#8caef0', brightBlue: '#a5c3ff', red: '#f58b95', yellow: '#e8ca8c' }
   });
   fitAddon = new FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open($('terminal'));
+  window.WorkbenchScroll.attach(terminal);
   terminal.onData(data => send({ type: 'input', data }));
   terminal.onBinary(data => send({ type: 'input', data }));
   terminal.onResize(({ cols, rows }) => { $('terminal-size').textContent = `${cols} × ${rows}`; send({ type: 'resize', cols, rows }); });
-  terminal.attachCustomKeyEventHandler(event => {
-    if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return true;
-    const key = event.key.toLowerCase();
-    // Let the browser emit its native clipboard events.
-    if (key === 'v' || (key === 'c' && terminal.hasSelection())) return false;
-    return true;
-  });
+  window.WorkbenchKeys.attach(terminal);
   fitTerminal();
   connect();
 }
 function setStatus(text, connected = false) {
+  if (selected) {
+    const item = $('session-list').querySelector('.selected');
+    if (item && item.dataset.key === selected.key) {
+      item.classList.toggle('attached', connected);
+      item.querySelector('small').textContent = `${selected.windows} 个窗口 · ${text}`;
+    }
+  }
   $('connection-status').textContent = text;
   $('connection-status').classList.toggle('connected', connected);
-  $('connect-button').textContent = connected || text === '连接中' || text === '重连中' ? '断开' : '连接';
+  const active = connected || text === '连接中' || text === '重连中';
+  $('connect-label').textContent = active ? '断开' : '重连';
+  $('connect-button').title = active ? '断开连接，保留后台任务' : '重新连接终端';
+  $('connect-button').setAttribute('aria-label', text + '，' + $('connect-button').title);
 }
 function send(data) { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data)); }
 function fitTerminal() {
@@ -332,14 +448,14 @@ function connect(attempt = 0) {
     setStatus('已连接', true);
     fitTerminal();
     send({ type: 'resize', cols: term.cols, rows: term.rows });
-    term.focus();
+    if (!document.querySelector('dialog[open]') && !document.activeElement.closest('.popup, .sidebar input')) term.focus();
+    // Refresh other viewers' counts once tmux has attached to the new pane.
+    setTimeout(() => { if (current === generation) refreshSessions(); }, 250);
   });
   ws.addEventListener('message', event => {
     if (current !== generation) return;
     const data = JSON.parse(event.data);
-    if (data.type === 'output') term.write(data.data, () => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ack', count: data.data.length }));
-    });
+    if (data.type === 'output') term.write(data.data);
   });
   ws.addEventListener('close', async event => {
     if (current !== generation) return;
@@ -353,21 +469,81 @@ function connect(attempt = 0) {
     else toast('终端连接失败，请检查网络或重新点击连接', true);
   });
 }
-$('connect-button').addEventListener('click', () => { if (socket || reconnectTimer && $('connect-button').textContent === '断开') disconnect(); else connect(); });
-new ResizeObserver(() => requestAnimationFrame(fitTerminal)).observe($('terminal'));
-window.addEventListener('resize', fitTerminal);
+$('connect-button').addEventListener('click', () => { if (socket || $('connect-label').textContent === '断开') disconnect(); else connect(); });
+let resizeFrame = 0;
+new ResizeObserver(() => {
+  if (!resizeFrame) resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; fitTerminal(); });
+}).observe($('terminal'));
 $('font-smaller').addEventListener('click', () => setFontSize(terminalFontSize - 1));
 $('font-larger').addEventListener('click', () => setFontSize(terminalFontSize + 1));
 $('font-size').addEventListener('click', () => setFontSize(defaultFontSize()));
 $('expand-terminal').addEventListener('click', () => expandTerminal(!document.body.classList.contains('terminal-expanded')));
-window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && document.body.classList.contains('terminal-expanded')) {
-    event.preventDefault();
-    event.stopPropagation();
-    expandTerminal(false);
+const compact = matchMedia('(max-width: 860px)');
+function syncSidebar(drawer) {
+  const mobile = compact.matches;
+  $('workspace').classList.toggle('drawer', mobile && drawer);
+  $('work-main').inert = mobile && drawer;
+  $('toggle-sidebar').setAttribute('aria-expanded', String(mobile ? drawer : !$('workspace').classList.contains('collapsed')));
+}
+compact.addEventListener('change', () => syncSidebar(false));
+$('toggle-sidebar').addEventListener('click', () => {
+  if (!compact.matches) $('workspace').classList.toggle('collapsed');
+  syncSidebar(true);
+  if (compact.matches) $('close-sidebar').focus();
+});
+for (const id of ['scrim', 'close-sidebar']) $(id).addEventListener('click', () => {
+  syncSidebar(false);
+  $('toggle-sidebar').focus();
+});
+const panels = [['settings-button', 'settings'], ['more-button', 'session-menu']];
+function closePopups(restoreFocus = false) {
+  for (const [button, panel] of panels) {
+    if (restoreFocus && !$(panel).hidden) $(button).focus();
+    $(panel).hidden = true;
+    $(button).setAttribute('aria-expanded', 'false');
   }
+}
+for (const [button, panel] of panels) $(button).addEventListener('click', () => {
+  const open = $(panel).hidden;
+  closePopups();
+  $(button).setAttribute('aria-expanded', String(open));
+  $(panel).hidden = !open;
+  if (open) $(panel).querySelector('button:enabled')?.focus();
+});
+document.addEventListener('click', event => {
+  if (!event.target.closest('.popup, #settings-button, #more-button')) closePopups();
+});
+function showSpeed() {
+  for (const button of $('wheel-speeds').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.speed === WorkbenchScroll.speed));
+  }
+}
+showSpeed();
+$('wheel-speeds').addEventListener('click', event => {
+  WorkbenchScroll.setSpeed(event.target.dataset.speed);
+  showSpeed();
+});
+window.addEventListener('keydown', event => {
+  if (!user || document.querySelector('dialog[open]') || event.isComposing) return;
+  if (event.key === 'Escape') {
+    if (panels.some(([, panel]) => !$(panel).hidden)) closePopups(true);
+    else if ($('workspace').classList.contains('drawer')) $('close-sidebar').click();
+    else if (document.body.classList.contains('terminal-expanded')) expandTerminal(false);
+    else return;
+  } else if (!document.body.classList.contains('terminal-expanded') && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k' &&
+             !event.target.closest('.xterm')) {
+    $('workspace').classList.remove('collapsed');
+    syncSidebar(true);
+    $('search').focus();
+    $('search').select();
+  } else return;
+  event.preventDefault();
+  event.stopPropagation();
 }, true);
-$('refresh-button').addEventListener('click', () => { refreshSessions(); if (user?.role === 'admin') refreshBadge(); });
+$('refresh-button').addEventListener('click', async () => {
+  $('refresh-button').disabled = true;
+  try { await refreshSessions(); } finally { $('refresh-button').disabled = false; }
+});
 
 function openCreate() {
   if (!currentTarget) return;
@@ -375,6 +551,7 @@ function openCreate() {
   $('create-form').reset();
   $('create-target').textContent = `在 ${createTarget.label} 创建并连接新终端。`;
   $('create-dialog').showModal();
+  $('session-name').focus();
 }
 $('new-session').addEventListener('click', openCreate);
 $('empty-create').addEventListener('click', openCreate);
@@ -385,7 +562,17 @@ function onForm(id, action) {
     event.preventDefault();
     const button = $(id).querySelector('[type=submit]');
     button.disabled = true;
-    try { await action(); } catch (error) { toast(error.message, true); }
+    const form = $(id);
+    let message = form.querySelector('.form-error');
+    if (!message) {
+      message = document.createElement('p');
+      message.className = 'form-error';
+      message.setAttribute('role', 'alert');
+      form.querySelector('.dialog-actions').before(message);
+      form.closest('dialog').addEventListener('close', () => { message.textContent = ''; });
+    }
+    message.textContent = '';
+    try { await action(); } catch (error) { message.textContent = error.message; }
     finally { button.disabled = false; }
   });
 }
@@ -395,14 +582,18 @@ onForm('create-form', async () => {
   const { session } = await api(targetPath('/api/sessions', target.id), { method: 'POST', body: { name: $('session-name').value.trim() } });
   if (target.context !== workspaceGeneration) return;
   $('create-dialog').close();
+  $('search').value = '';
+  syncSidebar(false);
   await refreshSessions();
   if (target.context !== workspaceGeneration) return;
   selectSession(session);
+  $('session-list').querySelector('.selected')?.scrollIntoView({block:'nearest'});
 });
 $('delete-button').addEventListener('click', () => {
   if (!selected) return;
   deleteTarget = { ...selected, targetId: currentTarget.id, context: workspaceGeneration };
-  $('delete-name').textContent = currentTarget.label + ' / ' + selected.name;
+  $('delete-name').textContent = '「' + selected.name + '」';
+  closePopups(true);
   $('delete-dialog').showModal();
 });
 onForm('delete-form', async () => {
@@ -424,48 +615,189 @@ $('logout').addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST' }); showAuth(); } catch {}
 });
 
-async function refreshBadge() {
+// All account data is discarded on logout. Ignore replies that outlive the admin session.
+let accounts = [];
+let usersRequest = 0;
+let accountTask = null;
+const accountStates = { pending: '待审核', active: '已启用', disabled: '已禁用', rejected: '已拒绝' };
+const accountActions = {
+  approve: { name: '批准', status: 'active', detail: '该用户将获得独立工作目录，可共享本机全部 CPU、内存和 GPU。请先核实申请人身份。' },
+  reject: { name: '拒绝', status: 'rejected', detail: '该用户将无法登录。管理员可以在已拒绝列表中查看这条申请。' },
+  disable: { name: '禁用', status: 'disabled', detail: '该用户将退出所有设备，工作区停止，正在运行的任务也会终止。工作文件保留。' },
+  enable: { name: '恢复', status: 'active', detail: '该用户可以再次登录并访问原有工作文件。' },
+  logout: { name: '强制退出', detail: '该用户将退出所有设备，工作区中的后台任务会继续运行。' },
+  password: { name: '重置密码', detail: '该用户将退出所有设备。请通过安全方式告知对方新密码，并提醒对方登录后修改。' },
+  delete: { name: '删除账号', detail: '账号将被永久删除。已有工作文件将归档，不会分配给之后注册的同名账号。' }
+};
+function clearUserManager() {
+  ++usersRequest;
+  accounts = [];
+  accountTask = null;
+  $('users-button').hidden = $('pending-badge').hidden = true;
+  $('pending-badge').textContent = $('users-message').textContent = '';
+  $('users-filter').options[0].textContent = '全部账号';
+  $('users-filter').options[1].textContent = '待审核';
+  $('users-list').replaceChildren();
+  $('user-action-form').reset();
+  $('user-action-title').textContent = $('user-action-details').textContent = $('user-action-error').textContent = '';
+  $('users-search').value = $('users-filter').value = '';
+}
+function accountDate(seconds) {
+  return new Date(seconds * 1000).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+}
+function renderUsers() {
+  if (user?.role !== 'admin' || !$('users-dialog').open) return;
+  const query = $('users-search').value.trim().toLowerCase();
+  const status = $('users-filter').value;
+  const list = $('users-list');
+  const previous = list.scrollTop;
+  const rows = document.createDocumentFragment();
+  for (const account of accounts) {
+    if ((status && account.status !== status) || !account.username.toLowerCase().includes(query)) continue;
+    const row = $('user-template').content.firstElementChild.cloneNode(true);
+    row.dataset.id = account.id;
+    row.dataset.status = account.status;
+    row.querySelector('strong').textContent = account.username;
+    row.querySelector('.user-status').textContent = account.role === 'admin' ? '管理员' : accountStates[account.status];
+    row.querySelector('.user-online').hidden = !account.online;
+    const note = row.querySelector('.user-note');
+    note.hidden = !account.note;
+    note.textContent = account.note || '';
+    const time = row.querySelector('.user-time');
+    if (account.lastLogin) time.textContent = '最近登录 ' + accountDate(account.lastLogin);
+    else if (account.created) time.textContent = '申请于 ' + accountDate(account.created);
+    if (account.role === 'user') {
+      const choices = {
+        pending: ['approve', 'reject'],
+        active: [...(account.online ? ['logout'] : []), 'password', 'disable'],
+        disabled: ['enable', 'delete'],
+        rejected: ['delete']
+      };
+      for (const key of choices[account.status] || []) {
+        const button = document.createElement('button');
+        button.dataset.action = key;
+        button.textContent = accountActions[key].name;
+        button.addEventListener('click', () => confirmAccountAction(account, key));
+        row.querySelector('.user-actions').append(button);
+      }
+    }
+    rows.append(row);
+  }
+  if (!rows.childElementCount) {
+    const empty = document.createElement('p');
+    empty.textContent = '没有匹配的账号';
+    rows.append(empty);
+  }
+  list.replaceChildren(rows);
+  list.scrollTop = previous;
+}
+async function refreshUsers(feedback = '') {
+  if (user?.role !== 'admin') return;
+  const request = ++usersRequest;
+  const message = $('users-message');
+  $('users-refresh').disabled = true;
+  if (!accounts.length) message.textContent = '正在读取用户列表…';
   try {
     const { users } = await api('/api/users', { quiet: true });
-    const count = users.filter(u => u.status === 'pending').length;
-    $('pending-badge').textContent = count;
-    $('pending-badge').hidden = !count;
-    return users;
-  } catch { return []; }
-}
-async function renderUsers() {
-  const users = await refreshBadge();
-  const fragment = document.createDocumentFragment();
-  for (const account of users) {
-    const row = document.createElement('div'); row.className = 'user-row';
-    const name = document.createElement('div'); name.textContent = account.username;
-    const role = document.createElement('small'); role.textContent = account.role === 'admin' ? '管理员' : '普通用户';
-    name.append(role);
-    const actions = document.createElement('div');
-    const status = document.createElement('span'); status.className = 'user-status ' + account.status;
-    status.textContent = { pending: '待审核', active: '已启用', disabled: '已停用' }[account.status];
-    actions.append(status);
-    if (account.role !== 'admin') {
-      const button = document.createElement('button');
-      const enable = account.status !== 'active';
-      const verb = account.status === 'pending' ? '批准' : enable ? '启用' : '停用';
-      button.className = enable ? 'primary' : 'secondary'; button.textContent = verb;
-      button.setAttribute('aria-label', verb + ' ' + account.username);
-      button.addEventListener('click', async () => {
-        button.disabled = true;
-        try {
-          await api('/api/users/' + account.id, { method: 'PATCH', body: { status: enable ? 'active' : 'disabled' } });
-          await renderUsers();
-        } catch { button.disabled = false; }
-      });
-      actions.append(button);
+    if (request !== usersRequest) return;
+    const pending = users.filter(item => item.status === 'pending').length;
+    $('pending-badge').hidden = !pending;
+    $('pending-badge').textContent = pending;
+    $('pending-badge').setAttribute('aria-label', pending + ' 个待审核申请');
+    $('users-filter').options[0].textContent = '全部账号 · ' + users.length;
+    $('users-filter').options[1].textContent = '待审核 · ' + pending;
+    message.classList.remove('form-error');
+    message.textContent = feedback;
+    users.sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.created - a.created);
+    if (JSON.stringify(users) !== JSON.stringify(accounts)) {
+      accounts = users;
+      renderUsers();
     }
-    row.append(name, actions); fragment.append(row);
-  }
-  $('users-list').replaceChildren(fragment);
+  } catch (error) {
+    if (request !== usersRequest) return;
+    message.classList.add('form-error');
+    message.textContent = '用户列表刷新失败，请重试。' + error.message;
+  } finally { if (request === usersRequest) $('users-refresh').disabled = false; }
 }
-$('users-button').addEventListener('click', async () => { await renderUsers(); if (user) $('users-dialog').showModal(); });
+function confirmAccountAction(account, key) {
+  if (user?.role !== 'admin' || account.role !== 'user') return;
+  const action = accountActions[key];
+  accountTask = { account, key, action };
+  $('user-action-title').textContent = action.name + ' · ' + account.username;
+  $('user-action-details').textContent = action.detail;
+  $('user-action-error').textContent = '';
+  $('reset-fields').disabled = $('reset-fields').hidden = key !== 'password';
+  const submit = $('user-action-submit');
+  submit.textContent = '确认' + action.name;
+  submit.className = ['reject', 'delete', 'disable'].includes(key) ? 'danger' : 'primary';
+  $('user-action-dialog').showModal();
+  if (key === 'password') $('reset-password').focus();
+}
+$('user-action-dialog').addEventListener('close', () => {
+  accountTask = null;
+  $('user-action-form').reset();
+});
+$('user-action-dialog').addEventListener('cancel', event => {
+  if ($('user-action-submit').disabled) event.preventDefault();
+});
+$('user-action-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const submit = $('user-action-submit');
+  if (!accountTask || user?.role !== 'admin' || submit.disabled) return;
+  const task = accountTask;
+  const { account, key, action } = task;
+  const errorBox = $('user-action-error');
+  const base = '/api/users/' + encodeURIComponent(account.id);
+  let url = base;
+  const options = { quiet: true };
+  if (action.status) {
+    options.method = 'PATCH';
+    options.body = { status: action.status };
+  } else if (key === 'delete') options.method = 'DELETE';
+  else {
+    url += '/' + key;
+    options.method = 'POST';
+    if (key === 'password') {
+      const password = $('reset-password').value;
+      const issue = passwordIssue(password, $('reset-confirm').value);
+      if (issue) { errorBox.textContent = issue; return; }
+      options.body = { password };
+    }
+  }
+  errorBox.textContent = '';
+  submit.disabled = $('user-action-cancel').disabled = true;
+  submit.textContent = '正在处理…';
+  try {
+    await api(url, options);
+    if (task !== accountTask) return;
+    $('user-action-dialog').close();
+    await refreshUsers(account.username + ' · ' + action.name + '成功');
+  } catch (error) {
+    if (task === accountTask) errorBox.textContent = error.message;
+  } finally {
+    submit.disabled = $('user-action-cancel').disabled = false;
+    if (task === accountTask) submit.textContent = '确认' + action.name;
+  }
+});
+$('users-button').addEventListener('click', () => {
+  if (user?.role !== 'admin') return;
+  $('users-search').value = $('users-filter').value = '';
+  $('users-message').textContent = '';
+  $('users-dialog').showModal();
+  renderUsers();
+  $('users-list').scrollTop = 0;
+  refreshUsers();
+});
+$('users-search').addEventListener('input', renderUsers);
+$('users-filter').addEventListener('change', renderUsers);
+$('users-refresh').addEventListener('click', () => refreshUsers());
+function pollUsers() {
+  if (!document.hidden && !accountTask && !$('users-refresh').disabled) refreshUsers();
+}
+setInterval(pollUsers, 20000);
+document.addEventListener('visibilitychange', pollUsers);
+
 setInterval(() => { if (user && !document.hidden) refreshSessions(); }, 3000);
-setInterval(() => { if (user?.role === 'admin' && !document.hidden) refreshBadge(); }, 15000);
+
 document.addEventListener('visibilitychange', () => { if (user && !document.hidden) refreshSessions(); });
 api('/api/me', { quiet: true }).then(showWorkspace).catch(() => showAuth());

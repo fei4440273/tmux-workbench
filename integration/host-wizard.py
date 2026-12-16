@@ -3,6 +3,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
+import sys
 from uuid import UUID
 
 from superaris import wizard
@@ -94,6 +95,13 @@ def main_web():
     root = Path(os.environ["TMUXX_PROJECT_ROOT"])
     session = os.environ["TMUXX_WORKBENCH_SESSION"]
     state = Path(os.environ["TMUXX_WORKBENCH_STATE"])
+    web_project = None
+    if sys.argv[1:] == ["--selected"]:
+        web_project = Path(state.read_text(encoding="utf-8"))
+        if (web_project != Path.cwd().resolve() or web_project == root
+                or not web_project.is_relative_to(root)):
+            raise SystemExit("工作目录已变化，请重新选择项目。")
+    launched = False
     choose = wizard.run
     launch = wizard.launch
 
@@ -102,17 +110,20 @@ def main_web():
             print(message)
             raise wizard.Cancelled()
 
-        selection = choose(*args, **kwargs)
+        selection = choose(*args, web_project=web_project, **kwargs)
         if selection is None:
             return None
         arguments = list(selection.arguments)
         project = Path(arguments[1]).resolve()
-        if not project.is_relative_to(root):
-            reject("请选择当前绑定目录或其中的项目。")
+        if (project == root or not project.is_relative_to(root)
+                or any(p.startswith(".") or not p.isprintable() for p in project.relative_to(root).parts)
+                or (web_project and project != web_project)):
+            reject("请选择当前工作区内的独立项目目录。")
         if "--host" in arguments and arguments[arguments.index("--host") + 1] != "herdr":
             reject("网页版只能打开 Herdr。")
         existing = binding(project)
-        if existing and existing.get("session") != session:
+        if existing and (existing.get("session") != session or existing.get("host", "herdr") != "herdr"
+                         or existing.get("project", str(project)) != str(project)):
             reject("此项目已绑定到另一个 Herdr 会话，请在独立终端操作原会话。")
         if state.is_file() and state.read_text(encoding="utf-8") != str(project):
             reject("请先停止当前工作台，再切换项目。")
@@ -123,6 +134,8 @@ def main_web():
 
 
     def scoped_launch(plan, args):
+        nonlocal launched
+        launched = True
         if args.wizard_resume_existing:
             project = Path(plan["project"])
             roles = {"main", *(item["role"] for item in plan["roles"] if item["active"])}
@@ -139,8 +152,8 @@ def main_web():
 
     wizard.run = scoped_wizard
     wizard.launch = scoped_launch
-    result = main()
-    if result == 0:
+    result = main([])
+    if result == 0 and launched:
         result = subprocess.call(["herdr", "--session", session])
     if result:
         input("启动未完成。按回车退出此面板。")

@@ -1,537 +1,660 @@
 const $ = id => document.getElementById(id);
-const roles = ['main', 'engineer', 'writer'];
-const roleNames = { main: '主控', engineer: '实验', writer: '写作' };
-const agentNames = { codex: 'Codex', claude: 'Claude Code', agy: 'Antigravity' };
-const terminals = [...roles, 'superaris'];
+const roles = ['main','engineer','writer'];
+const terminals = ['superaris', ...roles];
+const labels = {superaris:'SuperARIS',main:'主控',engineer:'实验',writer:'写作'};
+const colors = {superaris:'mint',main:'mint',engineer:'sky',writer:'gold'};
 const clients = new Map();
-let csrf = '';
-let enabled = false;
-let running = false;
-let busy = false;
-let fileView = 0;
-let fileRequest = 0;
-let workspacePath = '';
-let rolesSnapshot = '';
-let checkingState = false;
-let stateEpoch = 0;
-let active = 'main';
-let native = false;
-let view = 'classic';
-let recordsRequest = 0;
-let recordsSnapshot = '';
-let recordsProject = '.';
-
-function notice(message = '') {
-  $('notice').hidden = !message;
-  $('notice').textContent = message;
+const compact = matchMedia('(max-width: 900px)');
+const basename = path => path.split('/').filter(Boolean).at(-1) || path;
+const element = (tag, value = '') => {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  return node;
+};
+function icon(key) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', '#i-' + key);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
 }
 
+let csrf = '', uid, running = false, busy = false, native = false, configured = false;
+let active = 'main', view = 'native', termSize = 13, workspacePath = '', epoch = 0;
+let checking = false, fileRequest = 0, filePaths = [], fileView = 0, openFile = '', text = '';
+let article = null, raw = false, matchIndex = -1;
+let recordsRequest = 0, recordsSnapshot = '', pendingRecords = false;
+let toastTimer, reconnectPending = false;
+function pref(key, fallback) {
+  try { return localStorage.getItem('aris-' + uid + '-' + key) ?? fallback; }
+  catch { return fallback; }
+}
+function savePref(key, value) {
+  try { localStorage.setItem('aris-' + uid + '-' + key, value); } catch {}
+}
+function notice(message = '') {
+  clearTimeout(toastTimer);
+  $('notice').hidden = !message;
+  $('notice').firstElementChild.textContent = message;
+  if (message) toastTimer = setTimeout(() => notice(), 7000);
+}
+$('notice').querySelector('button').onclick = () => notice();
+for (const b of document.querySelectorAll('.dismiss')) b.onclick = () => b.closest('dialog').close();
 function showLogin() {
   csrf = '';
   running = false;
-  fileView++;
-  fileRequest++;
+  epoch++;
   for (const role of terminals) disconnect(role);
-  $('preview').close();
-  $('confirm').close();
-  for (const id of ['app', 'account', 'logout']) $(id).hidden = true;
+  closePreview();
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  for (const id of ['app','account','logout','head-project','command-button']) $(id).hidden = true;
   $('login').hidden = false;
+  document.title = '登录 · ARIS';
 }
-
-async function api(path, method = 'GET') {
-  const res = await fetch(path, { method, headers: method === 'GET' ? {} : { 'x-csrf-token': csrf } });
+async function api(path, method = 'GET', body) {
+  const headers = method === 'GET' ? {} : {'X-CSRF-Token':csrf};
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, {method, headers, body: body && JSON.stringify(body)});
   if (res.status === 401) showLogin();
-  if (!res.ok) throw new Error((await res.json()).error ?? '请求失败');
-  return res.json();
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(data?.error || '连接中断，请稍后重试');
+  return data;
 }
-
-function status(role, label, online = false) {
-  $('conn-' + role).textContent = label;
-  $('pane-' + role).dataset.online = String(online);
-  if (view !== 'classic') {
-    $('connection-count').textContent = view === 'native' ? $('conn-superaris').textContent : '只读';
-    return;
-  }
-  const count = roles.filter(name => $('pane-' + name).dataset.online === 'true').length;
-  $('connection-count').textContent = `${count} / 3 面板已连接`;
-}
-
-function disconnect(role) {
-  const client = clients.get(role);
-  if (client) {
-    clients.delete(role);
-    client.ws.close();
-    client.term.dispose();
-    client.observer.disconnect();
-    $('term-' + role).replaceChildren();
-  }
-  resetTerminalClipboard(role);
-  status(role, '离线');
-}
-
-function resetTerminalClipboard(role) {
-  $('copy-' + role).disabled = true;
-  const dialog = $('terminal-clipboard');
-  if (dialog.dataset.role !== role) return;
-  delete dialog.dataset.role;
-  $('terminal-clipboard-text').value = '';
-  $('terminal-clipboard-status').textContent = '';
-  dialog.close();
-}
-
-function decodeTerminalClipboard(payload) {
-  // Accept plain UTF-8 writes only; do not answer clipboard read requests.
-  const encoded = /^(?:c)?;([A-Za-z0-9+/]+={0,2})$/.exec(payload.length <= 128 * 1024 ? payload : '');
-  if (!encoded) return '';
-  try {
-    const bytes = Uint8Array.from(atob(encoded[1]), char => char.charCodeAt(0));
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text) ? '' : text;
-  } catch { return ''; }
-}
-
-function connect(role) {
-  disconnect(role);
-  const host = $('term-' + role);
-  const term = new Terminal({
-    fontSize: 13, fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', scrollback: 3000,
-    // Some CLIs send their own dark RGB text even on a dark terminal.
-    minimumContrastRatio: 11,
-    cursorBlink: true,
-    theme: {
-      background: getComputedStyle(host).getPropertyValue('--terminal').trim(),
-      foreground: '#f5f9ff', cursor: '#96ffce', cursorAccent: '#081012',
-      selectionBackground: '#275471', selectionForeground: '#ffffff',
-      red: '#ff9da7', green: '#8beeb5', yellow: '#ffdb89', blue: '#93c8ff',
-      magenta: '#e3b4ff', cyan: '#7be7f6', white: '#e4edf6', brightBlack: '#b2c1d2'
-    }
+const launcher = projectLauncher({api,lifecycle});
+function initPanel(role) {
+  const panel = $('panel').content.firstElementChild.cloneNode(true);
+  const label = labels[role];
+  panel.id = 'pane-' + role;
+  panel.dataset.color = colors[role];
+  panel.setAttribute('aria-label', label);
+  panel.querySelector('h2').textContent = label;
+  panel.querySelector('.terminal').id = 'term-' + role;
+  panel.querySelector('.connection').id = 'conn-' + role;
+  panel.querySelector('.connection').textContent = '未连接';
+  panel.querySelector('.terminal-copy').id = 'copy-' + role;
+  panel.querySelector('.terminal-copy').title = label + ' 剪贴板';
+  panel.querySelector('.reconnect').onclick = () => { connect(role); focusTerm(role); };
+  const isNative = role === 'superaris';
+  const zoom = panel.querySelector('.pane-zoom');
+  zoom.hidden = isNative;
+  zoom.onclick = () => toggleZoom(role);
+  panel.querySelector('header').ondblclick = e => { if (!isNative && !e.target.closest('button')) toggleZoom(role); };
+  panel.addEventListener('focusin', e => {
+    if (!isNative && e.target.closest('.terminal')) selectRole(role);
   });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
-  term.open(host);
-  term.attachCustomKeyEventHandler(event => {
-    if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return true;
-    const key = event.key.toLowerCase();
-    // Let the browser emit its native clipboard events.
-    if (key === 'v' || (key === 'c' && term.hasSelection())) return false;
-    return true;
-  });
-  const url = new URL('/aris-terminal', location.href);
-  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  url.search = new URLSearchParams({ role, csrf });
-  const ws = new WebSocket(url);
-  const send = message => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message)); };
-  const resize = () => {
-    if (!host.clientWidth || !host.clientHeight) return;
-    fit.fit();
-    send({ type: 'resize', cols: Math.min(500, term.cols), rows: Math.min(250, term.rows) });
-  };
-  const observer = new ResizeObserver(resize);
-  const client = { ws, term, observer, resize };
-  clients.set(role, client);
-  term.parser.registerOscHandler(52, payload => {
-    if (clients.get(role) === client && ws.readyState === WebSocket.OPEN) {
-      const text = decodeTerminalClipboard(payload);
-      if (text) {
-        client.clipboard = text;
-        $('copy-' + role).disabled = false;
-      }
-    }
-    return true;
-  });
-  observer.observe(host);
-  status(role, '连接中');
-  ws.addEventListener('open', () => {
-    if (clients.get(role) !== client) return;
-    status(role, '已连接', true);
-    resize();
-  });
-  ws.addEventListener('message', event => {
-    if (clients.get(role) !== client) return;
-    const message = JSON.parse(event.data);
-    if (message.type === 'output') term.write(message.data, () => send({ type: 'ack', count: message.data.length }));
-  });
-  ws.addEventListener('close', event => {
-    if (clients.get(role) !== client) return;
-    client.clipboard = '';
-    resetTerminalClipboard(role);
-    status(role, '已断开');
-    if (event.code === 4001) showLogin();
-    else if (running) void refreshState();
-  });
-  term.onData(data => {
-    for (let i = 0; i < data.length; i += 16000) send({ type: 'input', data: data.slice(i, i + 16000) });
-  });
-}
-
-function select(role, focus = false) {
-  active = role;
-  for (const button of $('roles').querySelectorAll('button')) {
-    const selected = button.dataset.role === role;
-    button.setAttribute('aria-pressed', String(selected));
-    $('pane-' + button.dataset.role).dataset.active = String(selected);
-  }
-  if (!running) return;
-  let client = clients.get(role);
-  if (!client || client.ws.readyState === WebSocket.CLOSED) {
-    connect(role);
-    client = clients.get(role);
-  }
-  client.resize();
-  if (focus) client.term.focus();
-}
-
-function renderState() {
-  $('state').textContent = busy ? '处理中…' : !enabled ? '未启用' : running ? '运行中' : '未启动';
-  $('state').dataset.running = String(running);
-  $('action').disabled = !enabled || busy;
-  $('action').textContent = running ? '停止工作台' : '启动工作台';
-  $('action').classList.toggle('quiet', running);
-  $('refresh').disabled = !running || busy;
-  $('native-connect').disabled = !running || !native;
-}
-
-function showFiles(paths, empty = '暂无文件') {
-  if (!paths.length) {
-    const label = document.createElement('p');
-    label.textContent = empty;
-    $('files').replaceChildren(label);
-    return;
-  }
-  $('files').replaceChildren(...paths.map(path => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = path;
-    button.title = path;
-    button.addEventListener('click', () => void preview(path));
-    return button;
-  }));
-}
-
-async function refreshFiles() {
-  if (!running) return;
-  const request = ++fileRequest;
-  try {
-    const { files } = await api('/api/aris/files');
-    if (request === fileRequest && running && csrf) showFiles(files);
-  } catch (error) { if (request === fileRequest && csrf) notice(error.message); }
-}
-
-async function preview(path) {
-  const version = ++fileView;
-  $('preview-title').textContent = path;
-  $('preview-text').textContent = '读取中…';
-  $('preview-location').hidden = true;
-  $('preview-path').value = '';
-  $('preview-copy-status').textContent = '';
-  if (!$('preview').open) $('preview').showModal();
-  try {
-    const data = await api('/api/aris/file?' + new URLSearchParams({ path }));
-    if (version !== fileView) return;
-    $('preview-text').textContent = data.text + (data.truncated ? '\n\n[预览已截断]' : '');
-    if (typeof data.absolutePath === 'string' && data.absolutePath.startsWith('/')) {
-      $('preview-path').value = data.absolutePath;
-      $('preview-location').hidden = false;
-    }
-  } catch (error) {
-    if (version === fileView) $('preview-text').textContent = error.message;
+  panel.hidden = isNative;
+  $(isNative ? 'stage' : 'panes').append(panel);
+  const jump = element('button');
+  jump.id = 'jump-' + role;
+  jump.dataset.color = colors[role];
+  const mark = element('i');
+  mark.className = 'pip';
+  jump.append(mark, element('span',label), element('small'), element('b'));
+  jump.onclick = () => jumpTo(role);
+  $('roles').append(jump);
+  if (!isNative) {
+    const tab = element('button',label);
+    tab.dataset.role = role;
+    tab.onclick = jump.onclick;
+    $('mobile-roles').append(tab);
   }
 }
-
-async function copySelectedValue(input, stillCurrent) {
-  let copied = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(input.value);
-      copied = true;
-    }
-  } catch {}
-  if (!stillCurrent()) return;
-  if (!copied) {
-    input.focus();
-    input.select();
-    try { copied = document.execCommand('copy'); }
-    catch {}
-  }
-  return copied;
+for (const role of terminals) initPanel(role);
+installClipboard();
+function currentRole() {
+  return view === 'native' ? 'superaris' : view === 'classic' ? active : null;
 }
-
-async function copyPreviewPath() {
-  const input = $('preview-path');
-  if ($('preview-location').hidden || !input.value) return;
-  const version = fileView;
-  const copied = await copySelectedValue(input, () => version === fileView && $('preview').open);
-  if (copied !== undefined) $('preview-copy-status').textContent = copied ? '已复制' : '无法自动复制，请手动复制';
-}
-
-function updateView(next) {
-  view = next;
-  for (const button of $('views').querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.view === view));
-  $('views').hidden = !native;
-  $('roles').hidden = view !== 'classic';
-  $('native-roles').hidden = !native || view === 'classic';
-  $('panes').hidden = view !== 'classic';
-  $('pane-superaris').hidden = view !== 'native';
-  $('records').hidden = view !== 'board' && view !== 'usage';
-  const wanted = running ? view === 'native' ? ['superaris'] : view === 'classic' ? roles : [] : [];
+window.WorkbenchKeys.install(() => running && !$('stage').inert && clients.get(currentRole())?.term, notice,
+  () => clients.get(currentRole())?.region?.text);
+function syncBadges() {
   for (const role of terminals) {
-    if (!wanted.includes(role)) disconnect(role);
-    else if (!clients.has(role)) connect(role);
+    const jump = $('jump-' + role);
+    jump.hidden = role === 'superaris' && !native;
+    const current = role === 'superaris' ? view === 'native' : view === 'classic' && active === role;
+    jump.setAttribute('aria-pressed', String(current));
+    jump.querySelector('b').title = $('conn-' + role).textContent;
+    jump.dataset.online = $('pane-' + role).dataset.online ?? 'false';
+    $('pane-' + role).dataset.active = String(current);
+    if (current) jump.classList.remove('unread');
   }
-  if (view === 'classic') select(active);
-  if (view === 'native') clients.get('superaris')?.resize();
-  if (!$('records').hidden) void refreshRecordProjects();
-  $('connection-count').textContent = view === 'native' ? $('conn-superaris').textContent : view === 'classic'
-    ? `${roles.filter(role => $('pane-' + role).dataset.online === 'true').length} / 3 面板已连接` : '只读';
-  renderState();
+  for (const tab of $('mobile-roles').children) tab.setAttribute('aria-pressed', String(tab.dataset.role === active));
 }
-
-function renderRoleAssignments(assignments) {
-  const entries = Object.entries(assignments ?? {}).flatMap(([role, rule]) =>
-    rule && Object.hasOwn(agentNames, rule.harness)
-      ? [[role, agentNames[rule.harness] + (rule.pending ? '（待启动）' : '')]]
-      : []);
-  const snapshot = JSON.stringify(entries);
-  if (snapshot === rolesSnapshot) return;
-  rolesSnapshot = snapshot;
-  const names = new Map(entries);
-  for (const role of roles) {
-    const label = names.get(role);
-    $('roles').querySelector(`[data-role="${role}"] small`).textContent = label ?? '';
-    $('label-' + role).querySelector('small').textContent = label ? '配置：' + label : '';
-  }
-  $('native-roles').replaceChildren(...(entries.length ? entries.map(([role, label]) => {
-    const item = element('li', (Object.hasOwn(roleNames, role) ? roleNames[role] : role) + ' ');
-    item.append(element('small', label));
-    return item;
-  }) : [element('li', '尚无角色配置')]));
+function focusTerm(role) {
+  requestAnimationFrame(() => {
+    const c = clients.get(role);
+    if (!c || role !== currentRole() || $('stage').inert || document.querySelector('dialog[open]')) return;
+    c.resize();
+    c.term.focus();
+  });
 }
-
-function setState(state) {
-  const pathChanged = workspacePath !== (state.workspace?.path ?? '');
-  workspacePath = state.workspace?.path ?? '';
-  if (state.workspace) {
-    const { account, host, path } = state.workspace;
-    $('workspace-path').textContent = `⌂ ${account}@${host}:${path}`;
+function selectRole(role) {
+  active = role;
+  savePref('role', role);
+  syncBadges();
+}
+function jumpTo(role) {
+  if (compact.matches) { sidebar(false); closePreview(); }
+  if (role !== 'superaris') selectRole(role);
+  openView(role === 'superaris' ? 'native' : 'classic');
+  focusTerm(role);
+}
+function toggleZoom(role) {
+  const zoomed = $('panes').classList.toggle('zoom');
+  for (const btn of document.querySelectorAll('#panes .pane-zoom')) {
+    btn.setAttribute('aria-pressed', String(zoomed));
+    btn.title = zoomed ? '还原布局' : '放大面板';
+    btn.setAttribute('aria-label', btn.title);
+    btn.replaceChildren(icon(zoomed ? 'unzoom' : 'zoom'));
   }
-  const changed = running !== state.running;
-  const nextNative = state.native ?? (state.running ? false : native);
-  const nextView = nextNative && !native ? 'native' : !nextNative ? 'classic' : view;
-  native = nextNative;
-  running = state.running;
-  renderRoleAssignments(state.roles);
-  if (changed || nextView !== view) {
-    recordsRequest++;
+  selectRole(role);
+  focusTerm(role);
+}
+function sidebar(open, remember = false) {
+  $('side').hidden = !open;
+  $('shade').hidden = !open || !compact.matches;
+  $('side-resize').hidden = !open || compact.matches;
+  $('toggle-side').setAttribute('aria-expanded', String(open));
+  if (remember && !compact.matches) savePref('side', open ? 'on':'off');
+}
+$('toggle-side').onclick = () => sidebar($('side').hidden, true);
+$('shade').onclick = $('hide-side').onclick = () => sidebar(false, true);
+compact.onchange = () => {
+  sidebar(!compact.matches && pref('side','on') === 'on');
+  $('stage').inert = compact.matches && !!openFile;
+};
+
+function openView(next) {
+  if (!running) return;
+  view = next === 'native' && !native ? 'classic' : next;
+  for (const btn of $('views').children) {
+    btn.hidden = btn.dataset.view === 'native' && !native;
+    btn.setAttribute('aria-pressed', String(btn.dataset.view === view));
+  }
+  $('panes').hidden = $('mobile-roles').hidden = view !== 'classic';
+  $('pane-superaris').hidden = view !== 'native';
+  $('records').hidden = view === 'classic' || view === 'native';
+  // The first visit creates a terminal. Changing tabs never tears down the PTY.
+  const visible = view === 'native' ? ['superaris'] : view === 'classic' ? roles : [];
+  for (const role of visible) {
+    if (!clients.has(role)) connect(role);
+    clients.get(role)?.resize();
+  }
+  syncBadges();
+  $('connection-count').textContent = view === 'native' ? $('conn-superaris').textContent :
+    view === 'classic' ? roles.filter(role => $('pane-' + role).dataset.online === 'true').length + ' / 3 面板已连接' : '只读';
+  recordsRequest++;
+  pendingRecords = false;
+  $('records-refresh').disabled = false;
+  if (!$('records').hidden) {
+    $('records-title').textContent = view === 'board' ? '协作进度' : '角色用量';
     recordsSnapshot = '';
-    updateView(nextView);
-  } else renderState();
-  if (changed || pathChanged) {
-    if (running) {
-      if (pathChanged) showFiles([], '正在读取项目成果…');
-      void refreshFiles();
-    } else {
-      fileRequest++;
-      showFiles([], '工作台未运行');
+    $('records-content').replaceChildren(element('p', '正在读取项目记录…'));
+    void refreshRecords();
+  }
+}
+for (const btn of $('views').children) btn.onclick = () => {
+  if (compact.matches && openFile) closePreview();
+  if (btn.dataset.view !== view) openView(btn.dataset.view);
+  if (!compact.matches && currentRole()) focusTerm(currentRole());
+};
+function syncState(state, force = false) {
+  const changed = running !== state.running || workspacePath !== state.workspace.path || native !== state.native;
+  const wasConfigured = configured;
+  running = state.running;
+  native = state.native;
+  configured = state.configured;
+  workspacePath = state.workspace.path;
+  $('desk').hidden = $('head-project').hidden = $('command-button').hidden = !running;
+  $('launch').hidden = running;
+  if (!running) {
+    if (force || changed || !$('root-label').textContent) {
+      for (const d of document.querySelectorAll('dialog[open]')) d.close();
+      for (const role of terminals) disconnect(role);
+      closePreview();
+      if ($('panes').classList.contains('zoom')) toggleZoom(active);
+      $('launch-action').append($('action'));
+      launcher.show(state);
+      document.title = 'ARIS · 研究工作台';
+      $('launch').scrollTop = 0;
     }
-  }
-}
-
-function element(tag, text) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  return node;
-}
-
-function recordDetails(label, data, open = false) {
-  const details = document.createElement('details');
-  details.open = open;
-  details.append(element('summary', label));
-  const fields = document.createElement('dl');
-  for (const [key, value] of Object.entries(data)) {
-    if (value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length)) continue;
-    fields.append(element('dt', key), element('dd', typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)));
-  }
-  details.append(fields);
-  return details;
-}
-
-function renderRecords(data) {
-  const body = $('records-content');
-  if (view === 'usage') {
-    const rows = Object.entries(data.roles ?? {});
-    body.replaceChildren(element('p', '近 24 小时 · 本地观测，非账单'),
-      ...(data.scan_note ? [element('p', data.scan_note)] : []),
-      ...rows.map(([role, entry]) => recordDetails(role, entry, true)),
-      recordDetails('来源和模型汇总', { ...data, roles: null, scan_note: null }));
     return;
   }
-  const tasks = [...(data.tasks ?? [])].sort((a, b) => Number(b.active) - Number(a.active));
-  body.replaceChildren(
-    element('p', `${data.project?.name ?? '项目'} · 已保存记录，不代表进程在线`),
-    recordDetails('收件器记录', data.receiver ?? {}),
-    ...(data.roles ?? []).map(role => recordDetails(
-      `${role.id} · ${role.harness ?? '—'} · ${role.requested_model ?? '原生设置'}`,
-      { 投递记录: role.delivery, 投递待核实: role.pending_unknown, 控制: role.automation_owned ? '自动' : '人工', 任务: role.task, 写入范围: role.write_scope })),
-    ...(tasks.length ? tasks.map(task => recordDetails(
-      `${task.id} · ${task.active ? '等待中' : '等待结束'} · ${task.worker_role ?? '外部'} → ${task.owner_role}${task.pending_unknown ? ' · 投递待核实' : ''}`,
-      { 所等结果: task.wait_for, 状态入口: task.query, 下一已授权动作: task.next_authorized,
-        最新报告: task.reports?.at(-1), 报告历史: task.reports?.slice(0, -1), 投递状态: task.delivery,
-        成果: task.deliverables, 原任务记录: task.record, 验收凭据: task.receipt }, task.active))
-      : [element('p', '尚无任务记录')]),
-    recordDetails('数据来源', { 记录: data.sources, 警告: data.warnings }));
-}
-
-async function refreshRecords() {
-  const current = view;
-  if (!['board', 'usage'].includes(current)) return;
-  const version = ++recordsRequest;
-  $('records-title').textContent = current === 'board' ? '协作进度' : '角色用量';
-  try {
-    const data = await api('/api/aris/' + current + '?' + new URLSearchParams({ project: recordsProject }));
-    if (version !== recordsRequest || current !== view) return;
-    const { generated_at, ...snapshot } = data;
-    const key = current + JSON.stringify(snapshot);
-    if (key !== recordsSnapshot) {
-      recordsSnapshot = key;
-      renderRecords(data);
-    }
-  } catch (error) {
-    if (version === recordsRequest) {
-      recordsSnapshot = '';
-      $('records-content').textContent = error.message;
-    }
+  if (!$('actions').contains($('action'))) $('actions').append($('action'));
+  $('action').disabled = busy;
+  $('action').replaceChildren(icon('stop'), element('span', '停止'));
+  $('action').title = '停止工作台';
+  $('action').setAttribute('aria-label','停止工作台');
+  const name = basename(workspacePath);
+  $('project-name').textContent = $('head-project').textContent = name;
+  $('directory').textContent = workspacePath;
+  $('workspace-path').textContent = state.workspace.account + '@' + state.workspace.host + ' · ' + workspacePath;
+  $('state').textContent = native ? configured ? '研究协作中' : '向导已开启' : '并排终端';
+  document.title = name + ' · ARIS';
+  $('role-title').textContent = native ? '协作与独立终端' : '终端';
+  $('jump-superaris').querySelector('small').textContent = configured ? '协作' : '向导';
+  for (const r of roles) {
+    $('jump-' + r).querySelector('small').textContent = 'Shell';
+  }
+  if (changed || force) {
+    closePreview();
+    $('file-search').value = '';
+    filePaths = [];
+    sidebar(!compact.matches && pref('side','on') === 'on');
+    active = pref('role','main');
+    if (!roles.includes(active)) active = 'main';
+    if (changed && !force) for (const role of terminals) disconnect(role);
+    openView(native ? 'native' : 'classic');
+    void refreshFiles(true);
+    if (!compact.matches) focusTerm(native ? 'superaris' : active);
+  } else if (configured && !wasConfigured) {
+    void refreshFiles(true);
+    if (!$('records').hidden) void refreshRecords();
   }
 }
-
-async function refreshRecordProjects() {
-  if ($('records').hidden || !native) return;
-  const current = view;
-  try {
-    const { projects } = await api('/api/aris/projects');
-    if (current !== view || !csrf) return;
-    const options = projects.map(path => {
-      const item = element('option', path === '.' ? '默认项目' : path);
-      item.value = path;
-      return item;
-    });
-    if (!projects.includes(recordsProject)) recordsProject = '.';
-    $('records-project').replaceChildren(...options);
-    $('records-project').value = recordsProject;
-    await refreshRecords();
-  } catch (error) {
-    if (current === view && csrf) $('records-content').textContent = error.message;
-  }
-}
-
-async function refreshState() {
-  if (busy || checkingState || !csrf) return;
-  checkingState = true;
-  const epoch = stateEpoch;
+async function refreshState(force = false) {
+  if (checking || busy || !csrf) return;
+  checking = true;
+  const version = epoch;
   try {
     const state = await api('/api/aris');
-    if (busy || !csrf || epoch !== stateEpoch) return;
-    enabled = state.enabled;
-    setState(state);
-    if (!enabled) {
-      $('workspace-path').textContent = '未绑定工作空间';
-      notice(state.reason ?? '管理员尚未启用 ARIS。');
+    if (version === epoch && csrf) {
+      syncState(state, force);
+      reconnectPending = false;
     }
-  } catch (error) { if (csrf && epoch === stateEpoch) notice(error.message); }
-  finally { checkingState = false; }
+  } catch (e) {
+    if (csrf) { notice(e.message); reconnectPending = true; }
+  } finally { checking = false; }
 }
-
-async function lifecycle(action) {
+async function lifecycle(action, payload) {
   if (busy) return;
-  stateEpoch++;
+  epoch++;
   busy = true;
-  notice();
-  renderState();
+  $('action').disabled = true;
+  $('action').textContent = running ? '正在停止…' : '正在打开…';
   try {
-    const state = await api('/api/aris/' + action, 'POST');
-    setState(state);
-  } catch (error) { if (csrf) notice(error.message); }
-  finally { busy = false; renderState(); }
+    const state = await api('/api/aris/' + action, 'POST', payload);
+    busy = false;
+    if (csrf) syncState(state, true);
+  } catch (e) {
+    busy = false;
+    if (!csrf) return;
+    if (running) {
+      $('action').replaceChildren(icon('stop'),element('span','停止'));
+      $('action').disabled = false;
+    } else launcher.restore();
+    notice(e.message);
+    void refreshState();
+  }
+}
+$('action').onclick = () => {
+  if (!running) { launcher.start(); return; }
+  $('confirm').returnValue = '';
+  $('confirm').showModal();
+};
+$('confirm').onclose = () => { if ($('confirm').returnValue === 'stop' && running && csrf) lifecycle('stop'); };
+$('logout').onclick = async () => {
+  try { await api('/api/logout','POST'); showLogin(); }
+  catch (error) { if (csrf) notice(error.message); }
+};
+
+function showFiles() {
+  const search = $('file-search').value.trim().toLowerCase();
+  const rows = filePaths.filter(p => p.toLowerCase().includes(search));
+  $('file-count').textContent = filePaths.length || '';
+  const list = $('files');
+  const top = list.scrollTop;
+  list.replaceChildren(...rows.map(path => {
+    const btn = element('button');
+    btn.className = 'file-item';
+    btn.title = path;
+    btn.dataset.path = path;
+    btn.setAttribute('aria-pressed', String(path === openFile));
+    const info = element('span', basename(path));
+    if (path.includes('/')) info.append(element('small', path.slice(0, path.lastIndexOf('/'))));
+    btn.append(icon('files'),info);
+    btn.onclick = () => preview(path);
+    return btn;
+  }));
+  if (!rows.length) list.append(element('p', search ? '没有匹配的文件' : '项目中的文本、代码与数据文件将显示在这里。'));
+  list.scrollTop = top;
+}
+$('file-search').oninput = showFiles;
+$('file-search').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $('files').querySelector('button')?.click(); };
+async function refreshFiles(force = true) {
+  if (!running) return;
+  const request = ++fileRequest;
+  if (force) $('refresh').disabled = true;
+  try {
+    const {files} = await api('/api/aris/files');
+    if (!running || !csrf || request !== fileRequest) return;
+    if (force || files.join('\n') !== filePaths.join('\n')) {
+      filePaths = files;
+      showFiles();
+    }
+  } catch (e) { if (force && csrf) notice(e.message); }
+  finally { if (request === fileRequest) $('refresh').disabled = false; }
+}
+$('refresh').onclick = () => refreshFiles();
+function closePreview() {
+  fileView++;
+  openFile = text = '';
+  article = null;
+  $('preview').hidden = $('preview-resize').hidden = true;
+  $('stage').inert = false;
+  $('preview-text').replaceChildren();
+  for (const btn of $('files').querySelectorAll('button')) btn.setAttribute('aria-pressed','false');
+}
+async function preview(path) {
+  const version = ++fileView;
+  const y = path === openFile ? $('preview-text').scrollTop : 0;
+  if (path !== openFile) {
+    $('find-text').value = '';
+    raw = false;
+  }
+  article = null;
+  $('source').hidden = true;
+  openFile = path;
+  if (compact.matches) sidebar(false);
+  for (const btn of $('files').querySelectorAll('button')) btn.setAttribute('aria-pressed', String(btn.dataset.path === path));
+  $('preview').hidden = $('preview-resize').hidden = false;
+  $('stage').inert = compact.matches;
+  $('preview-title').textContent = basename(path);
+  $('preview-text').textContent = '正在读取…';
+  $('preview-path').textContent = $('preview-stats').textContent = $('hits').textContent = '';
+  text = '';
+  try {
+    const data = await api('/api/aris/file?' + new URLSearchParams({path}));
+    if (version !== fileView || !csrf) return;
+    text = data.text;
+    article = data.truncated ? null : ArisReader.build(path, text);
+    $('source').hidden = !article;
+    $('preview-path').textContent = data.absolutePath;
+    $('preview-path').title = data.absolutePath;
+    $('preview-stats').textContent = (data.truncated ? '仅显示前 64 KiB' : (text ? text.replace(/\n$/, '').split('\n').length : 0) + ' 行') + ' · 只读';
+    highlight();
+    $('preview-text').scrollTop = y;
+  } catch (e) { if (version === fileView) $('preview-text').textContent = e.message; }
+}
+function highlight() {
+  const query = $('find-text').value;
+  const pre = $('preview-text');
+  const formatted = article && !raw;
+  $('source').textContent = formatted ? '原文' : '阅读';
+  $('wrap').hidden = !!formatted;
+  pre.replaceChildren(formatted ? article.cloneNode(true) : text);
+  $('hits').textContent = '';
+  matchIndex = -1;
+  if (!query) return;
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');
+  const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let count = 0;
+  for (const node of nodes) {
+    const result = document.createDocumentFragment();
+    const value = node.nodeValue;
+    let i = 0;
+    for (const m of value.matchAll(pattern)) {
+      result.append(value.slice(i, m.index), element('mark', m[0]));
+      i = m.index + m[0].length;
+      if (++count >= 500) break;
+    }
+    if (i) {
+      result.append(value.slice(i));
+      node.replaceWith(result);
+    }
+    if (count >= 500) break;
+  }
+  $('hits').textContent = count === 500 ? '500+' : count + ' 处';
+  if (count) moveMatch(1);
+}
+function moveMatch(step) {
+  const marks = $('preview-text').querySelectorAll('mark');
+  if (!marks.length) return;
+  marks[matchIndex]?.classList.remove('current');
+  matchIndex = (matchIndex + step + marks.length) % marks.length;
+  marks[matchIndex].classList.add('current');
+  marks[matchIndex].scrollIntoView({block:'center',inline:'nearest'});
+  if (marks.length > 1) $('hits').textContent = (matchIndex + 1) + '/' + marks.length + (marks.length === 500 ? '+' : '');
+}
+$('source').onclick = () => { raw = !raw; highlight(); };
+$('find-text').onkeydown = e => {
+  if (e.key === 'Enter' && !e.isComposing) moveMatch(e.shiftKey ? -1 : 1);
+};
+$('find-text').oninput = highlight;
+$('close-preview').onclick = () => {
+  closePreview();
+  if (!compact.matches && currentRole()) focusTerm(currentRole());
+};
+$('preview-refresh').onclick = () => preview(openFile);
+$('wrap').onclick = () => $('wrap').setAttribute('aria-pressed', String($('preview-text').classList.toggle('nowrap') === false));
+async function copySelectedValue(input, stillCurrent) {
+  try { await navigator.clipboard.writeText(input.value); return stillCurrent() || undefined; }
+  catch {
+    if (!stillCurrent()) return;
+    input.focus(); input.select();
+    try { return document.execCommand('copy'); } catch { return false; }
+  }
+}
+async function copyText(value) {
+  if (!value) return;
+  const node = element('textarea');
+  node.className = 'copy-fallback';
+  node.value = value;
+  document.body.append(node);
+  const result = await copySelectedValue(node, () => !!csrf);
+  node.remove();
+  if (csrf) notice(result ? '已复制到剪贴板' : '复制失败，请手动选取');
+}
+$('preview-copy').onclick = () => copyText($('preview-path').textContent);
+$('directory').onclick = () => copyText(workspacePath);
+$('copy-text').onclick = () => copyText(text);
+
+async function refreshRecords() {
+  if (!running || $('records').hidden || pendingRecords) return;
+  const body = $('records-content');
+  if (!configured) {
+    if (recordsSnapshot === 'empty') return;
+    recordsSnapshot = 'empty';
+    const panel = element('div');
+    panel.className = 'intro';
+    panel.append(icon(view === 'board' ? 'board' : 'chart'), element('h2', '这个项目还没有协作记录'),
+      element('p', native ? '在 SuperARIS 向导中完成角色配置后，可以在这里查看进度与用量。'
+        : '并排终端仅启动 Shell。如需协作，请先保存工作，再停止工作台，用「SuperARIS 协作」打开此目录。'));
+    const go = element('button', native ? '继续向导' : '返回终端');
+    go.onclick = () => jumpTo(native ? 'superaris' : active);
+    panel.append(go);
+    body.replaceChildren(panel);
+    return;
+  }
+  const request = ++recordsRequest;
+  pendingRecords = true;
+  $('records-refresh').disabled = true;
+  try {
+    const data = await api('/api/aris/' + view + '?project=.');
+    if (request !== recordsRequest || !running) return;
+    const {generated_at, ...snapshot} = data;
+    const fingerprint = JSON.stringify(snapshot);
+    if (recordsSnapshot === fingerprint) return;
+    const opened = new Map([...body.querySelectorAll('details')].map(d => [d.dataset.key, d.open]));
+    const focus = document.activeElement.closest('details')?.dataset.key;
+    const top = body.scrollTop;
+    window.ArisRecords.render(body, view, data);
+    for (const d of body.querySelectorAll('details')) {
+      if (opened.has(d.dataset.key)) d.open = opened.get(d.dataset.key);
+      if (focus && d.dataset.key === focus) d.querySelector('summary').focus({preventScroll:true});
+    }
+    body.scrollTop = top;
+    recordsSnapshot = fingerprint;
+  } catch (e) {
+    if (request === recordsRequest && running) {
+      if (recordsSnapshot && recordsSnapshot !== 'empty') notice('未能更新记录，当前显示上次的内容。');
+      else body.replaceChildren(element('p', e.message));
+    }
+  } finally {
+    if (request === recordsRequest) {
+      pendingRecords = false;
+      $('records-refresh').disabled = false;
+    }
+  }
+}
+$('records-refresh').onclick = refreshRecords;
+
+const clamp = (n, min, max) => Math.min(max, Math.max(min,n));
+function fontSize(size) {
+  termSize = clamp(Number(size) || 13,10,22);
+  $('font-reset').textContent = termSize + ' px';
+  $('smaller').disabled = termSize <= 10;
+  $('larger').disabled = termSize >= 22;
+  for (const {term,resize} of clients.values()) {
+    term.options.fontSize = termSize;
+    resize();
+  }
+  savePref('size', termSize);
+}
+function updateSpeed() {
+  for (const btn of $('speeds').children) btn.setAttribute('aria-pressed', String(btn.dataset.speed === WorkbenchScroll.speed));
+}
+$('settings').onclose = () => {
+  if (!compact.matches && currentRole()) focusTerm(currentRole());
+};
+$('settings-button').onclick = () => { updateSpeed(); $('settings').showModal(); };
+$('smaller').onclick = () => fontSize(termSize - 1);
+$('larger').onclick = () => fontSize(termSize + 1);
+$('font-reset').onclick = () => fontSize(13);
+for (const btn of $('speeds').children) btn.onclick = () => { WorkbenchScroll.setSpeed(btn.dataset.speed); updateSpeed(); };
+
+function separator(id, initial, min, max) {
+  const handle = $(id);
+  const vertical = handle.getAttribute('aria-orientation') === 'vertical';
+  const pixels = id === 'side-resize', reverse = id === 'preview-resize';
+  const unit = pixels ? 'px' : '%';
+  let current;
+  function set(n, remember = true) {
+    current = clamp(Math.round(Number(n) || initial),min,max);
+    document.documentElement.style.setProperty('--' + id,current + unit);
+    handle.setAttribute('aria-valuenow', current);
+    handle.setAttribute('aria-valuetext', current + unit);
+    if (remember) savePref(id, current);
+  }
+  handle.title = '拖动调整，双击还原';
+  handle.setAttribute('aria-valuemin', min);
+  handle.setAttribute('aria-valuemax', max);
+  handle.onpointerdown = e => {
+    if (e.button !== 0) return;
+    handle.setPointerCapture(e.pointerId);
+    const rect = handle.parentElement.getBoundingClientRect();
+    handle.onpointermove = ev => {
+      const x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+      set(pixels ? x : !vertical ? y * 100 / rect.height :
+        (reverse ? rect.width - x : x) * 100 / rect.width, false);
+    };
+    handle.onlostpointercapture = () => { handle.onpointermove = null; set(current); };
+  };
+  handle.ondblclick = () => set(initial);
+  handle.onkeydown = e => {
+    const delta = vertical ? {ArrowLeft:-1, ArrowRight:1} : {ArrowUp:-1, ArrowDown:1};
+    if (!delta[e.key]) return;
+    e.preventDefault();
+    set(current + delta[e.key] * (pixels ? 10 : reverse ? -2 : 2));
+  };
+  set(pref(id, initial),false);
+  return () => set(initial);
+}
+function layout() {
+  const resets = [separator('side-resize',242,190,370), separator('split-x',54,30,70),
+    separator('split-y',50,25,75), separator('preview-resize',37,25,62)];
+  $('reset-layout').onclick = () => {
+    resets.forEach(reset => reset());
+    sidebar(!compact.matches,true);
+    if ($('panes').classList.contains('zoom')) toggleZoom(active);
+    $('settings').close();
+  };
 }
 
-$('roles').addEventListener('click', event => {
-  const role = event.target.closest('button')?.dataset.role;
-  if (role) select(role, true);
-});
-$('panes').addEventListener('focusin', event => {
-  const pane = event.target.closest('.terminal')?.closest('.pane');
-  if (pane) select(pane.id.slice(5));
-});
-$('refresh').addEventListener('click', refreshFiles);
-$('preview-copy').addEventListener('click', copyPreviewPath);
-$('views').addEventListener('click', event => {
-  const next = event.target.closest('button')?.dataset.view;
-  if (next && next !== view) {
-    recordsRequest++;
-    recordsSnapshot = '';
-    $('records-content').replaceChildren();
-    updateView(next);
-  }
-});
-$('native-connect').addEventListener('click', () => {
-  if (running && view === 'native') connect('superaris');
-});
-for (const role of terminals) {
-  const button = $('copy-' + role);
-  button.append($('clipboard-icon').content.cloneNode(true));
-  button.addEventListener('click', () => {
-    const text = clients.get(role)?.clipboard;
-    if (!text) return;
-    const dialog = $('terminal-clipboard');
-    const input = $('terminal-clipboard-text');
-    dialog.dataset.role = role;
-    $('terminal-clipboard-title').textContent = button.title;
-    input.setAttribute('aria-label', (roleNames[role] ?? 'Herdr') + ' 已复制内容');
-    input.value = text;
-    $('terminal-clipboard-status').textContent = '';
-    dialog.showModal();
-  });
+let choice = 0;
+function highlightChoice(index) {
+  const rows = $('results').querySelectorAll('button');
+  if (!rows.length) return;
+  choice = (index + rows.length) % rows.length;
+  for (const row of rows) row.classList.toggle('selected', row === rows[choice]);
+  rows[choice].scrollIntoView({block:'nearest'});
 }
-$('terminal-clipboard-copy').addEventListener('click', async () => {
-  const dialog = $('terminal-clipboard');
-  const input = $('terminal-clipboard-text');
-  const role = dialog.dataset.role;
-  const client = clients.get(role);
-  const text = input.value;
-  if (!dialog.open || !client || !text) return;
-  const copied = await copySelectedValue(input, () =>
-    dialog.open && dialog.dataset.role === role && clients.get(role) === client && input.value === text);
-  if (copied !== undefined) $('terminal-clipboard-status').textContent = copied ? '已复制到本机' : '无法自动复制，请手动复制';
-});
-$('records-project').addEventListener('change', event => {
-  recordsProject = event.target.value;
-  recordsSnapshot = '';
-  void refreshRecords();
-});
-$('records-refresh').addEventListener('click', refreshRecordProjects);
-setInterval(() => { if (csrf && running && !document.hidden && view === 'board') void refreshRecords(); }, 5000);
-setInterval(() => { if (running && native && !document.hidden) void refreshState(); }, 8000);
-$('action').addEventListener('click', () => {
-  if (running) {
-    $('confirm').returnValue = '';
-    $('confirm').showModal();
-  } else void lifecycle('start');
-});
-$('confirm').addEventListener('close', () => {
-  if ($('confirm').returnValue === 'stop' && csrf) void lifecycle('stop');
-});
-$('logout').addEventListener('click', async () => {
-  try { await api('/api/logout', 'POST'); showLogin(); }
-  catch (error) { if (csrf) notice(error.message); }
-});
+function listCommands() {
+  const q = $('query').value.trim().toLowerCase();
+  const items = [
+    ...(native ? terminals : roles).map(role => ['terminal',labels[role],'切换终端',() => jumpTo(role)]),
+    ['board','协作进度','查看',() => openView('board')],
+    ['chart','角色用量','查看',() => openView('usage')],
+    ['tune','终端设置','字号和滚轮',() => $('settings-button').click()],
+    ['side',$('side').hidden ? '展开侧栏' : '收起侧栏','布局',() => $('toggle-side').click()],
+    ['copy','复制项目路径','操作',() => copyText(workspacePath)],
+    ...filePaths.map(path => ['files',path,'预览',() => preview(path)])
+  ];
+  const rows = items.filter(([,title,type]) => (title+type).toLowerCase().includes(q));
+  $('results').replaceChildren(...rows.map(([key,title,type,action]) => {
+    const btn = element('button');
+    btn.append(icon(key), element('span',title), element('small',type));
+    btn.onclick = () => { $('palette').close(); action(); };
+    return btn;
+  }));
+  if (!rows.length) $('results').append(element('p','没有匹配的文件或操作'));
+  highlightChoice(0);
+}
+$('command-button').onclick = () => {
+  $('query').value = '';
+  $('palette').showModal();
+  listCommands();
+  $('query').focus();
+};
+$('query').oninput = listCommands;
+$('query').onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('results').querySelector('.selected')?.click();
+    return;
+  }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    highlightChoice(choice + (e.key === 'ArrowUp' ? -1 : 1));
+  }
+};
+document.addEventListener('keydown', e => {
+  if (!running || e.isComposing || document.querySelector('dialog[open]')) return;
+  const terminal = e.target.closest('.terminal');
+  if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey) && (!terminal || e.shiftKey)) {
+    e.preventDefault();
+    e.stopPropagation();
+    $('command-button').click();
+  }
+  if (e.key !== 'Escape' || terminal || e.target.tagName === 'INPUT') return;
+  if (!$('shade').hidden) sidebar(false);
+  else if (openFile) closePreview();
+  else if (view === 'classic' && $('panes').classList.contains('zoom')) toggleZoom(active);
+},true);
+
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && csrf) void refreshState();
 });
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-
-select(active);
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+setInterval(() => {
+  if (document.hidden || !csrf) return;
+  if (running || reconnectPending) void refreshState();
+  if (running && view === 'board') void refreshRecords();
+},8000);
+setInterval(() => {
+  if (document.hidden || !csrf || !running) return;
+  if (!$('refresh').disabled) void refreshFiles(false);
+  if (view === 'usage') void refreshRecords();
+},20000);
 api('/api/me').then(data => {
   csrf = data.csrf;
-  $('account').textContent = data.user.username;
-  for (const id of ['app', 'account', 'logout']) $(id).hidden = false;
-  void refreshState();
-}).catch(showLogin);
+  uid = data.user.username;
+  $('account').textContent = uid;
+  for (const id of ['app','account','logout']) $(id).hidden = false;
+  fontSize(pref('size',13));
+  layout();
+  void refreshState(true);
+}).catch(error => { showLogin(); if (error.name !== 'Error') notice(error.message); });
