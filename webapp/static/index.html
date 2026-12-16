@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>tmux · 工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/xterm.js" defer></script>
+  <script src="/vendor/addon-fit.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <main id="auth-screen" class="auth-screen">
+    <div class="auth-intro">
+      <div class="brand"><span class="brand-icon">›_</span> tmux <span class="brand-light">工作台</span></div>
+      <span class="eyebrow">YOUR SESSIONS, CONNECTED.</span>
+      <h1>一个入口，<br>连接每一份工作。</h1>
+      <p>在浏览器里继续你的终端任务。<br>切换会话、运行命令，随时离开，随时回来。</p>
+      <div class="terminal-preview" aria-hidden="true"><div class="dots">● ● ● <span>workspace / tmux</span></div><pre><span class="mint">❯</span> tmux list-sessions
+<span class="muted">  research     1 window
+  development  2 windows
+  experiments  1 window</span>
+
+<span class="mint">❯</span> <span class="cursor">▌</span></pre></div>
+      <div class="intro-foot"><span class="live-dot"></span> 工作持续运行，连接随时恢复</div>
+    </div>
+    <section class="auth-card" aria-label="账号访问">
+      <div class="card-symbol">⌘</div>
+      <h2 id="auth-title">欢迎回来</h2>
+      <p id="auth-subtitle" class="muted">登录，继续你的工作。</p>
+      <form id="auth-form">
+        <label for="username">用户名</label>
+        <input id="username" name="username" autocomplete="username" required minlength="2" maxlength="32" pattern="[a-zA-Z0-9_-]{2,32}" placeholder="输入用户名">
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required placeholder="输入密码">
+        <div id="confirm-field" hidden><label for="confirm-password">确认密码</label><input id="confirm-password" type="password" autocomplete="new-password" placeholder="再次输入密码"></div>
+        <p id="auth-error" class="form-error" aria-live="polite"></p>
+        <button id="auth-submit" type="submit" class="primary wide">登录</button>
+      </form>
+      <p class="switch-auth"><span id="auth-switch-label">还没有账号？</span> <button id="auth-switch" class="text-button" type="button">注册账号</button></p>
+      <p class="auth-foot" id="auth-foot">仅限已获授权的用户访问</p>
+    </section>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-icon">›_</span> tmux <span class="brand-light">工作台</span></div>
+      <div class="sidebar-label">工作空间 <span id="session-count" class="count">0</span></div>
+      <div class="target-picker"><label for="target-select">机器 / 系统账号</label><select id="target-select" disabled></select></div>
+      <button id="new-session" class="primary wide" aria-label="新建会话">＋ 新建会话</button>
+      <input id="search" class="search" aria-label="搜索会话" placeholder="⌕  搜索会话…" type="search">
+      <div id="session-list" class="session-list" aria-label="tmux 会话列表"></div>
+      <p id="list-message" class="list-message" aria-live="polite"></p>
+      <div class="sidebar-bottom">
+        <a class="menu-button aris-link" href="/superaris">⌘ <span>ARIS 研究工作台</span></a>
+        <button id="users-button" class="menu-button" hidden>♙ <span>用户管理</span><span id="pending-badge" class="count" hidden></span></button>
+        <button id="password-button" class="menu-button">⚙ <span>修改密码</span></button>
+        <div class="account"><span id="avatar" class="avatar"></span><div><strong id="account-name"></strong><small id="account-role"></small></div><button id="logout" class="icon-button" aria-label="退出登录" title="退出登录">↪</button></div>
+      </div>
+    </aside>
+    <main class="work-main">
+      <header class="topbar"><span class="breadcrumb">工作空间 <span>/</span> <strong id="target-label">会话终端</strong></span><span class="topbar-right"><span class="live-dot"></span> tmux workspace</span></header>
+      <section id="empty-state" class="empty-state"><div class="empty-icon">›_</div><h1 id="empty-title">还没有 tmux 会话</h1><p id="empty-description">新建一个会话，开始你的工作。</p><button id="empty-create" class="primary">＋ 创建第一个会话</button></section>
+      <section id="terminal-panel" class="terminal-panel" hidden>
+        <div class="session-heading"><div><div class="eyebrow">TERMINAL SESSION</div><h1 id="current-name"></h1><p id="current-meta" class="muted"></p></div><div class="session-actions"><button id="connect-button" class="secondary">断开</button><button id="delete-button" class="danger-quiet" aria-label="删除会话">删除会话</button></div></div>
+        <div class="terminal-card"><div class="terminal-toolbar"><div class="dots">● ● ●</div><span id="terminal-title"></span><span id="connection-status" class="connection-status">连接中</span><div class="terminal-tools" aria-label="终端显示设置"><button id="font-smaller" type="button" aria-label="缩小终端字号" title="缩小字号">A−</button><button id="font-size" type="button" aria-label="恢复默认字号" title="恢复默认字号">12px</button><button id="font-larger" type="button" aria-label="放大终端字号" title="放大字号">A＋</button><button id="expand-terminal" type="button" aria-label="放大终端" aria-pressed="false" title="放大终端，Esc 还原">放大</button></div></div><div id="terminal" class="terminal-host"></div></div>
+        <footer class="terminal-footer"><span id="terminal-help"></span><span id="terminal-size"></span></footer>
+      </section>
+      <footer class="workspace-foot"><span>会话自动保存运行状态</span><button id="refresh-button" class="text-button">刷新列表 ↻</button></footer>
+    </main>
+  </div>
+
+  <dialog id="create-dialog"><form id="create-form"><div class="dialog-heading"><h2>新建会话</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p id="create-target" class="muted">创建后自动连接到新的终端。</p><label for="session-name">会话名称</label><input id="session-name" required maxlength="64" placeholder="例如 research 或 开发环境"><p class="field-hint">文字、数字、空格、下划线或短横线，最多 64 位。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="primary" type="submit">创建并连接</button></div></form></dialog>
+  <dialog id="delete-dialog"><form id="delete-form"><div class="dialog-heading"><h2>删除会话</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p>确定删除 <strong id="delete-name"></strong>？</p><p class="muted">会话内运行的任务将被终止。此操作无法撤销。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="danger" type="submit">确认删除</button></div></form></dialog>
+  <dialog id="password-dialog"><form id="password-form"><div class="dialog-heading"><h2>修改密码</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><label for="old-password">当前密码</label><input id="old-password" type="password" autocomplete="current-password" required><label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required><p class="field-hint">修改后所有设备需要重新登录。</p><div class="dialog-actions"><button type="button" class="secondary close-dialog">取消</button><button class="primary" type="submit">保存密码</button></div></form></dialog>
+  <dialog id="users-dialog" class="users-dialog"><div class="dialog-heading"><h2>用户管理</h2><button type="button" class="close-dialog icon-button" aria-label="关闭">×</button></div><p class="permission-notice">批准后还需分配机器或系统账号。终端沿用该系统账号的权限，请仅授权可信人员。</p><div id="users-list"></div></dialog>
+</body>
+</html>

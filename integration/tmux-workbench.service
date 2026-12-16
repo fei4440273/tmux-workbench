@@ -1,0 +1,17 @@
+[Unit]
+Description=Personal tmux Web workbench
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/tmux-workbench
+ExecStart=%h/tmux-workbench/web serve
+Environment=WB_PORT=47474
+UMask=0077
+Restart=on-failure
+RestartSec=5
+# The tmux servers and their sessions should survive a web-only restart.
+KillMode=process
+
+[Install]
+WantedBy=default.target

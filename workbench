@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -P -- "$(dirname -- "$0")" && pwd)
+tools="$root/host-v1"
+action=${1:-open}
+if (( $# )); then shift; fi
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+case "$action" in
+  -h|--help|help)
+    echo '用法  ./workbench [open|start|shell|status|check|verify|tmux ...]'
+    echo 'open 进入或重连，start 仅后台启动，shell 进入普通终端。按 Ctrl+b 再按 d 分离。'
+    if [[ -d $tools ]]; then echo '工作台还支持 ./workbench run codex login 等本地命令。'; fi
+    exit 0 ;;
+  verify)
+    cd "$root"
+    if [[ -d $tools ]]; then
+        [[ $(readlink "$tools/bin/codex") == ../lib/codex/bin/codex ]] || fail 'Codex 链接不正确。'
+    fi
+    sha256sum -c --quiet SHA256SUMS
+    echo '文件校验通过。'
+    exit 0 ;;
+esac
+
+# Each installation uses its own tmux server, including after an SSH reconnect.
+key=$(printf '%s' "$root" | sha256sum)
+name="workbench-${key:0:16}"
+export PATH="$root/bin:$PATH"
+export TERMINFO_DIRS="$root/runtime/terminfo:${TERMINFO_DIRS:-}"
+mux=("$root/bin/tmux" -L "$name" -f "$root/config/tmux.conf")
+session=shell
+if [[ -d $tools ]]; then
+    session=superaris
+    export PATH="$tools/bin:$PATH"
+    export SUPERARIS_ARIS_REPO="$tools/aris"
+    export PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1
+    if [[ ! -e ${XDG_CONFIG_HOME:-$HOME/.config}/herdr/config.toml ]]; then
+        export HERDR_CONFIG_PATH="${HERDR_CONFIG_PATH:-$root/config/herdr.toml}"
+    fi
+fi
+require_wizard() {
+    [[ -x "$tools/bin/superaris" ]] || fail '需要工作台包。'
+    [[ $(uname -sm) == 'Linux x86_64' ]] || fail '工作台需要 Linux x86_64。'
+    python3 -c 'import sys; sys.exit(sys.version_info < (3,10))' || fail '请安装 Python 3.10 或更高版本。'
+}
+case "$action" in
+  check)
+    "${mux[@]}" -V
+    if [[ -d $tools ]]; then
+        require_wizard
+        python3 --version
+        git --version || echo '建议安装 Git。'
+        (cd "$root"; for cli in herdr codex claude agy; do "$tools/bin/$cli" --version; done
+         PYTHONPATH="$tools/python" python3 -c 'from superaris.dependencies import resolve_aris_repo; resolve_aris_repo()'
+         "$tools/bin/superaris" start "$root" --plan --host herdr --no-install >/dev/null)
+        echo 'SuperARIS 离线预览通过。'
+    fi
+    exit 0 ;;
+  run)
+    [[ $# -gt 0 ]] || fail '用法  ./workbench run 命令 [参数...]'
+    exec "$@" ;;
+  tmux) exec "${mux[@]}" "$@" ;;
+  status)
+    printf 'tmux -L %s\n' "$name"
+    if ! "${mux[@]}" has-session 2>/dev/null; then echo '未运行'; exit 0; fi
+    exec "${mux[@]}" list-sessions ;;
+  shell) session=shell ;;
+  open|start) ;;
+  *) fail '未知操作，请查看 ./workbench help' ;;
+esac
+[[ $# -le 1 ]] || fail '最多指定一个工作目录。'
+directory=$(cd -P -- "${1:-$HOME}" && pwd)
+if [[ $action != start ]]; then
+    [[ -t 0 && -t 1 ]] || fail '请从交互终端运行，或用 ./workbench start 后台启动。'
+fi
+args=()
+if [[ $session == superaris ]]; then
+    require_wizard
+    args=("$tools/bin/superaris" start)
+fi
+if ! "${mux[@]}" has-session -t "=$session" 2>/dev/null; then
+    "${mux[@]}" new-session -d -s "$session" -c "$directory" "${args[@]}"
+fi
+if [[ $action == start ]]; then
+    exec "${mux[@]}" list-sessions
+fi
+exec "${mux[@]}" attach-session -t "=$session"

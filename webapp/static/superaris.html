@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ARIS · 研究工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/aris.css">
+  <script defer src="/vendor/xterm.js"></script>
+  <script defer src="/vendor/addon-fit.js"></script>
+  <script defer src="/aris.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a href="/" class="brand"><span aria-hidden="true" class="mark">›_</span><strong>tmuxx</strong></a>
+    <span aria-hidden="true" class="slash">/</span>
+    <span class="page-name">ARIS 工作台</span>
+    <span id="account" class="account" hidden></span>
+    <button id="logout" class="icon" aria-label="退出登录" title="退出登录" hidden>↪</button>
+  </header>
+  <main id="login" class="gate" hidden>
+    <span class="kicker">ARIS / WORKBENCH</span>
+    <h1>研究工作台</h1>
+    <a class="primary" href="/?view=superaris">登录或注册 tmuxx 账号 →</a>
+  </main>
+  <main id="app" class="app" hidden>
+    <aside class="side">
+      <div class="side-body">
+        <h2>工作空间</h2>
+        <div class="current"><span class="space-icon" aria-hidden="true">⌘</span><span><strong>我的研究</strong><small>私人工作空间</small></span></div>
+        <h2>研究角色</h2>
+        <ul id="native-roles" class="native-roles" aria-label="项目角色与 Agent" hidden></ul>
+        <div id="roles" class="roles" aria-label="切换面板">
+          <button data-role="main" aria-controls="pane-main"><span class="pip mint"></span><span>主控 <small></small></span></button>
+          <button data-role="engineer" aria-controls="pane-engineer"><span class="pip sky"></span><span>实验 <small></small></span></button>
+          <button data-role="writer" aria-controls="pane-writer"><span class="pip gold"></span><span>写作 <small></small></span></button>
+        </div>
+        <div class="side-heading"><h2>成果文件</h2><button id="refresh" class="icon" aria-label="刷新文件" title="刷新文件" disabled>↻</button></div>
+        <div id="files" class="files"><p>暂无文件</p></div>
+      </div>
+      <a href="/" class="back">← 返回 tmux 终端</a>
+    </aside>
+    <section class="work" aria-labelledby="work-title">
+      <header class="work-head">
+        <div><span class="kicker">AUTO-RESEARCH-IN-SLEEP</span><h1 id="work-title">研究工作台</h1></div>
+        <div class="actions">
+          <span id="state" class="state" role="status">正在检查</span>
+          <button id="action" class="primary" type="button" disabled>启动工作台</button>
+        </div>
+      </header>
+      <p id="notice" class="notice" role="status" hidden></p>
+      <nav id="views" class="views" aria-label="工作台视图" hidden>
+        <button type="button" data-view="native" aria-pressed="false">SuperARIS · Herdr</button>
+        <button type="button" data-view="board" aria-pressed="false">协作进度</button>
+        <button type="button" data-view="usage" aria-pressed="false">角色用量</button>
+        <button type="button" data-view="classic" aria-pressed="false">独立终端</button>
+      </nav>
+      <section id="pane-superaris" class="pane native-pane" aria-label="原生 SuperARIS 工作台" hidden>
+        <header>
+          <span class="pip mint"></span><h2>Herdr <small>SuperARIS</small></h2>
+          <button id="copy-superaris" class="icon terminal-copy" type="button" aria-label="Herdr 剪贴板" title="Herdr 剪贴板" disabled></button>
+          <button id="native-connect" type="button" title="重新连接原生工作台">重连</button><span class="connection" id="conn-superaris">离线</span>
+        </header>
+        <div class="terminal" id="term-superaris"></div><p class="idle">原生工作台待连接</p>
+      </section>
+      <section id="records" class="records" aria-label="协作记录" hidden>
+        <header><h2 id="records-title">协作进度</h2><select id="records-project" aria-label="协作项目"><option value=".">默认项目</option></select><button id="records-refresh" type="button" class="icon" title="刷新记录" aria-label="刷新记录">↻</button></header>
+        <div id="records-content" aria-live="polite"></div>
+      </section>
+      <div class="panes" id="panes">
+        <section id="pane-main" class="pane lead" aria-labelledby="label-main" data-active="true">
+          <header>
+            <span class="pip mint"></span><h2 id="label-main">主控 <small></small></h2>
+            <button id="copy-main" class="icon terminal-copy" type="button" aria-label="主控 剪贴板" title="主控 剪贴板" disabled></button>
+            <span class="connection" id="conn-main">离线</span>
+          </header>
+          <div class="terminal" id="term-main"></div><p class="idle">主控终端待连接</p>
+        </section>
+        <section id="pane-engineer" class="pane engineer" aria-labelledby="label-engineer">
+          <header>
+            <span class="pip sky"></span><h2 id="label-engineer">实验 <small></small></h2>
+            <button id="copy-engineer" class="icon terminal-copy" type="button" aria-label="实验 剪贴板" title="实验 剪贴板" disabled></button>
+            <span class="connection" id="conn-engineer">离线</span>
+          </header>
+          <div class="terminal" id="term-engineer"></div><p class="idle">实验终端待连接</p>
+        </section>
+        <section id="pane-writer" class="pane writer" aria-labelledby="label-writer">
+          <header>
+            <span class="pip gold"></span><h2 id="label-writer">写作 <small></small></h2>
+            <button id="copy-writer" class="icon terminal-copy" type="button" aria-label="写作 剪贴板" title="写作 剪贴板" disabled></button>
+            <span class="connection" id="conn-writer">离线</span>
+          </header>
+          <div class="terminal" id="term-writer"></div><p class="idle">写作终端待连接</p>
+        </section>
+      </div>
+      <footer class="work-foot"><span id="workspace-path">⌂ ~/workspace</span><span id="connection-count">0 / 3 面板已连接</span></footer>
+    </section>
+  </main>
+  <dialog id="preview" aria-labelledby="preview-title">
+    <header><h2 id="preview-title">成果预览</h2><form method="dialog"><button class="icon" aria-label="关闭预览" title="关闭预览">×</button></form></header>
+    <div id="preview-location" class="preview-location" hidden>
+      <input id="preview-path" type="text" aria-label="绝对路径" readonly>
+      <button id="preview-copy" type="button">复制绝对路径</button>
+      <span id="preview-copy-status" role="status"></span>
+    </div>
+    <pre id="preview-text"></pre>
+  </dialog>
+  <template id="clipboard-icon">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+  </template>
+  <dialog id="terminal-clipboard" aria-labelledby="terminal-clipboard-title">
+    <header><h2 id="terminal-clipboard-title">剪贴板</h2><form method="dialog"><button class="icon" aria-label="关闭剪贴板" title="关闭剪贴板">×</button></form></header>
+    <textarea id="terminal-clipboard-text" aria-label="已复制内容" readonly></textarea>
+    <div class="clipboard-actions">
+      <span id="terminal-clipboard-status" role="status"></span>
+      <button id="terminal-clipboard-copy" class="primary" type="button">复制到本机</button>
+    </div>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">停止工作台？</h2>
+      <p>正在运行的任务会结束，项目文件保留。</p>
+      <div class="confirm-actions"><button value="cancel" autofocus>取消</button><button class="danger" value="stop">停止工作台</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

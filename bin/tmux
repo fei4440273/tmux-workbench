@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -P -- "$(dirname -- "$0")/.." && pwd)
+export TERMINFO_DIRS="$root/runtime/terminfo:${TERMINFO_DIRS:-}"
+loader=/lib64/ld-linux-x86-64.so.2
+bundled=("$loader" --library-path "$root/runtime/lib" "$root/runtime/tmux")
+if [[ ${WB_TMUX:-auto} != system && $(uname -m) == x86_64 && -x "$loader" ]] &&
+    "${bundled[@]}" -V >/dev/null 2>&1; then
+    exec "${bundled[@]}" "$@"
+fi
+if [[ ${WB_TMUX:-auto} != bundled ]]; then
+    for path in /usr/local/bin/tmux /usr/bin/tmux /bin/tmux; do
+        if [[ -x $path && ! $path -ef $0 ]]; then exec "$path" "$@"; fi
+    done
+fi
+echo '无法启动内置 tmux。请在目标机安装 tmux，并使用 WB_TMUX=system 重试。' >&2
+exit 1

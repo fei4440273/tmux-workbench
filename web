@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+base=$(cd -P -- "$(dirname -- "$0")" && pwd)
+if ! python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3,11))'; then
+    echo 'Web 管理端需要 Python 3.11 或更新版本。' >&2
+    exit 1
+fi
+exec python3 -I -B "$base/webapp/server.py" "$@"

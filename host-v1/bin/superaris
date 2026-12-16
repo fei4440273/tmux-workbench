@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+tools=$(cd -P -- "$(dirname -- "$0")/.." && pwd)
+export PYTHONPATH="$tools/python${PYTHONPATH:+:$PYTHONPATH}"
+export SUPERARIS_ARIS_REPO="${SUPERARIS_ARIS_REPO:-$tools/aris}"
+exec python3 -c 'from superaris.cli import main; raise SystemExit(main())' "$@"
