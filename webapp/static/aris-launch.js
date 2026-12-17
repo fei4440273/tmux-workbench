@@ -3,6 +3,50 @@ function projectLauncher({api, lifecycle}) {
   let root = '', folder = null, chosen = '', mode = 'wizard', seq = 0, pending = false;
   const picker = $('picker');
   const modes = document.querySelectorAll('[data-mode]');
+  const deletion = $('delete-workbench');
+  const accept = $('confirm-delete');
+  let deleting = false;
+  const recordURL = path => '/api/aris/workbench?' + new URLSearchParams({path});
+  async function review(path) {
+    if (deleting || busy || running || !path) return;
+    deleting = true;
+    try {
+      const record = await api(recordURL(path));
+      if (busy || running || !csrf) return;
+      $('delete-title').textContent = record.configured ? '删除已有工作台？' : '从最近项目移除？';
+      $('delete-path').textContent = path;
+      $('delete-details').textContent = record.configured
+        ? '将删除此项目的角色配置、任务绑定和窗口布局，下次打开可重新配置。旧工作台记录会备份到项目的 .aris 目录。'
+        : '该项目没有已保存的协作工作台。移除后仍可通过「浏览」重新打开。';
+      const label = record.configured ? '删除工作台' : '移除记录';
+      accept.textContent = label;
+      $('delete-error').textContent = '';
+      accept.onclick = async () => {
+        if (deleting || running || busy) return;
+        deleting = true;
+        accept.disabled = $('cancel-delete').disabled = true;
+        accept.textContent = '处理中…';
+        try {
+          const response = await api(recordURL(path), 'DELETE', {revision:record.revision});
+          if (!csrf) return;
+          deletion.close();
+          syncState(response.state, true);
+          notice(response.backup ? '工作台已删除，旧记录保存在 ' + response.backup : '已从最近项目移除');
+        } catch (e) {
+          $('delete-error').textContent = e.message;
+        } finally {
+          deleting = false;
+          accept.textContent = label;
+          accept.disabled = $('cancel-delete').disabled = false;
+        }
+      };
+      deletion.showModal();
+    } catch (e) {
+      if (csrf) notice(e.message);
+    } finally { deleting = false; }
+  }
+  deletion.oncancel = event => { if (deleting) event.preventDefault(); };
+  $('manage-project').onclick = () => review(chosen);
   function choose(path, next = mode) {
     chosen = path;
     $('action').removeAttribute('aria-label');
@@ -14,6 +58,12 @@ function projectLauncher({api, lifecycle}) {
     for (const btn of modes) btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
     $('mode-tip').textContent = mode === 'wizard' ? '在向导中选择模型和分工' : '仅开启 Shell，不启动模型';
     for (const btn of $('recent-list').children) btn.classList.toggle('selected', btn.dataset.path === chosen);
+    $('manage-project').hidden = true;
+    if (path && !$('recent-list').querySelector('.selected')) {
+      api(recordURL(path)).then(info => {
+        if (chosen === path && !running) $('manage-project').hidden = !info.configured;
+      }).catch(() => {});
+    }
     $('action').textContent = mode === 'wizard' ? '进入协作向导' : '打开三个终端';
     $('action').append(icon('arrow'));
     $('action').disabled = !path;
@@ -109,11 +159,21 @@ function projectLauncher({api, lifecycle}) {
     const recent = state.recent || [];
     $('recent-list').replaceChildren(...recent.map(path => {
       const btn = element('button');
-      btn.dataset.path = path;
+      const row = element('div');
+      row.className = 'recent-entry';
+      row.dataset.path = path;
+      btn.className = 'pick-recent';
       btn.append(icon('folder'), element('strong', basename(path)), element('span', path), icon('chevron'));
       btn.title = '选用 ' + path;
       btn.onclick = () => { choose(path); $('action').focus(); };
-      return btn;
+      const remove = element('button');
+      remove.className = 'remove-workbench';
+      remove.title = '删除工作台或移除最近记录 · ' + path;
+      remove.setAttribute('aria-label', remove.title);
+      remove.append(icon('trash'),element('b','删除'));
+      remove.onclick = () => review(path);
+      row.append(btn, remove);
+      return row;
     }));
     if (!recent.length) $('recent-list').append(element('p', '打开过的项目会出现在这里。'));
     choose(recent[0] || '', pref('mode', 'wizard') === 'shell' ? 'shell' : 'wizard');

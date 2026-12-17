@@ -29,8 +29,8 @@ class Workspace:
         self.key = hashlib.sha256(os.fsencode(app)).hexdigest()[:16]
         self.group = "tmuxx-aris-" + self.key
 
-    def request(self, route="", *, body=None, status=None, **params):
-        data = dict(method="GET" if body is None else "POST", route="aris"+route,
+    def request(self, route="", *, body=None, status=None, method=None, **params):
+        data = dict(method=method or ("GET" if body is None else "POST"), route="aris"+route,
                     params=params, body=body or {})
         out = subprocess.check_output(
             [sys.executable, "-I", "-B", self.app / "webapp/server.py", "rpc"],
@@ -111,6 +111,8 @@ def exercise(a, b):
     launch.parent.mkdir(parents=True)
     launch.write_text(json.dumps(dict(session=a.group, project=str(first),
                                       roles={"main": {"harness": "codex"}})))
+    a.request("/workbench", path=str(first), status=409)
+    a.request("/workbench", path=str(first), body={"revision":"recent"}, method="DELETE", status=409)
     assert a.request()["configured"]
     assert a.request("/board")["project"]["path"] == str(first)
     assert "roles" in a.request("/usage")
@@ -153,6 +155,38 @@ def exercise(a, b):
     assert state["native"] and not state["bound"]
     a.screen("Choose language")
     assert a.request("/stop", body={})["recent"] == [str(second), str(first)]
+    a.tmux("has-session", "-t", "=ordinary", regular=True)
+    def remove(path, rev, status=None):
+        return a.request("/workbench", method="DELETE", path=str(path), body={"revision":rev}, status=status)
+    remove(first, "", 400)
+    remove(other, "recent", 400)
+    remove(a.home / "link", "recent", 400)
+    a.request("/workbench", path=str(a.home), status=400)
+    record = a.request("/workbench", path=str(first))
+    launch.write_text(launch.read_text() + " ")
+    remove(first, record["revision"], 409)
+    assert launch.is_file()
+    meta.write_text(json.dumps(dict(project=str(second),session="other")))
+    remove(second, "recent", 409)
+    meta.unlink()
+    meta.symlink_to(launch)
+    remove(second, "recent", 400)
+    meta.unlink()
+    assert not a.request("/workbench", path=str(second))["configured"]
+    result = remove(second, "recent")
+    assert result["state"]["recent"] == [str(first)] and second.is_dir()
+    record = a.request("/workbench", path=str(first))
+    assert record["configured"]
+    original = launch.read_bytes()
+    removed = remove(first, record["revision"])
+    assert not removed["state"]["recent"]
+    assert (Path(removed["backup"]) / "launch.json").read_bytes() == original
+    assert not launch.exists() and (first / "README.md").exists()
+    assert b.request()["workspace"]["path"] == str(other)
+    remove(first, record["revision"], 404)
+    assert not a.request("/start", body=dict(mode="wizard", path=str(first)))["configured"]
+    a.screen("研究模式")
+    a.request("/stop", body={})
     a.tmux("has-session", "-t", "=ordinary", regular=True)
 
 

@@ -18,6 +18,10 @@ window.WorkbenchScroll = (() => {
   function attach(term) {
     term.options.smoothScrollDuration = reducedMotion.matches ? 0 : 85;
     const root = term.element;
+    // Suppress just the browser popup. Keep the original mouse events for tmux and TUIs.
+    const host = root.parentElement;
+    const suppressMenu = event => event.preventDefault();
+    host.addEventListener('contextmenu', suppressMenu, true);
     let frame = 0, pending = 0, lastTime = 0, point = null;
     let synthetic = null;
 
@@ -77,6 +81,7 @@ window.WorkbenchScroll = (() => {
       activate() {},
       dispose() {
         reset();
+        host.removeEventListener('contextmenu', suppressMenu, true);
         root.removeEventListener('wheel', onWheel, true);
         root.removeEventListener('keydown', reset, true);
         root.removeEventListener('pointerdown', reset, true);

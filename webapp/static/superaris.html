@@ -40,6 +40,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H5a2 2 0 0 0-2 2v10h2"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 0 7M3 4v6h6M12 7v5l3 2"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
     <symbol id="i-tune" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
   </svg>
@@ -64,7 +65,7 @@
           <svg id="pattern" viewBox="0 0 300 132" aria-hidden="true"></svg>
         </div>
         <div class="project-form">
-          <div class="start-line"><h2>项目目录</h2><button id="new-project" class="link"><svg><use href="#i-plus"/></svg>新建目录</button></div>
+          <div class="start-line"><h2>项目目录</h2><button hidden class="remove-workbench" id="manage-project"><svg><use href="#i-trash"/></svg>删除工作台</button><button id="new-project" class="link"><svg><use href="#i-plus"/></svg>新建目录</button></div>
           <button id="choose-folder"><svg><use href="#i-folder"/></svg><span id="chosen-path">选择服务器上的项目文件夹</span><b>浏览</b><svg><use href="#i-chevron"/></svg></button>
           <h2>打开方式</h2>
           <div class="modes">
@@ -159,9 +160,20 @@
     <textarea id="terminal-clipboard-text" aria-label="已复制内容" readonly></textarea>
     <div class="dialog-actions"><span id="terminal-clipboard-status" role="status"></span><button id="terminal-clipboard-copy" class="primary">复制到本机</button></div>
   </dialog>
+  <dialog id="delete-workbench" aria-labelledby="delete-title" aria-describedby="delete-details">
+    <h2 id="delete-title"></h2>
+    <p id="delete-path"></p>
+    <p id="delete-details"></p>
+    <p class="keep-files">项目目录、代码和研究成果都会保留。</p>
+    <p role="alert" id="delete-error"></p>
+    <div class="dialog-actions">
+      <button class="dismiss" id="cancel-delete" autofocus>取消</button>
+      <button class="danger" id="confirm-delete">删除工作台</button>
+    </div>
+  </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog"><h2 id="confirm-title">停止工作台？</h2>
-      <p>将关闭当前项目的工作台和独立终端，正在运行的任务会结束。项目文件保留。</p>
+      <p>将关闭当前项目的工作台和独立终端，正在运行的任务会结束。项目文件保留。停止后，可在「最近项目」中删除已有工作台。</p>
       <p>只想离开页面？<a href="/" class="link">返回 tmux 并保留任务</a></p>
       <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button class="danger" value="stop">停止工作台</button></div>
     </form>

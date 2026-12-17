@@ -50,15 +50,15 @@
 #launch .recent h2 { margin: 0 0 10px 2px; }
 #launch .recent h2 svg, #launch .recent p { color: var(--dim); }
 #recent-list > p { padding: 10px 2px; font-size: 13px; }
-#recent-list button, #folder-list button {
+#recent-list .pick-recent, #folder-list button {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; width: 100%; gap: 10px;
   padding: 11px 14px; text-align: left; border-color: transparent; color: var(--dim);
 }
-#recent-list button { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr) auto; }
-#recent-list button:hover, #folder-list button:hover { color: var(--ink); background: var(--hover); }
+#recent-list .pick-recent { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr) auto; }
+#recent-list .pick-recent:hover, #folder-list button:hover { color: var(--ink); background: var(--hover); }
 #recent-list .selected { background: var(--side); border-color: var(--line); }
-#recent-list button > svg:first-child, #folder-list button > svg:first-child { color: var(--sky); }
-#recent-list .selected > svg:first-child { color: var(--mint); }
+#recent-list .pick-recent > svg:first-child, #folder-list button > svg:first-child { color: var(--sky); }
+#recent-list .selected .pick-recent > svg:first-child { color: var(--mint); }
 #recent-list strong { color: var(--ink); font-weight: 550; }
 #recent-list span { font: 12px/1.6 var(--mono); }
 #recent-list :is(span, strong) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -93,10 +93,10 @@
   #launch .submit { padding-top: 14px; margin-top: 14px; }
   #launch #action { padding-inline: 13px; gap: 6px; }
   #launch .recent { margin-top: 22px; }
-  #recent-list button { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+  #recent-list .pick-recent { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
   #recent-list span { grid-column: 2; }
-  #recent-list button svg { grid-row: 1 / 3; }
-  #recent-list button svg:last-child { grid-column: 3; }
+  #recent-list .pick-recent svg { grid-row: 1 / 3; }
+  #recent-list .pick-recent svg:last-child { grid-column: 3; }
   #picker { padding: 14px; }
   #picker :is(form, .folder-line) { gap: 6px; margin: 9px 0; }
   #picker :is(form, .folder-line) button { padding-inline: 9px; }
@@ -107,4 +107,19 @@
   #launch .submit { flex-direction: column; align-items: stretch; }
   #mode-tip { text-align: center; }
   #launch #action { width: 100%; }
+}
+
+.recent-entry { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items:center; border:1px solid transparent; border-radius:9px; padding-right:5px; }
+.remove-workbench { color:var(--dim); font-size:13px; padding:8px; gap:5px; }
+.remove-workbench b { font-weight:500; }
+.remove-workbench:hover { color:#ffabb1; background:#42222a; }
+#manage-project { margin-left:auto; }
+#delete-path { background:var(--terminal); padding:11px; border-radius:7px; font:13px/1.55 var(--mono); color:var(--ink); overflow-wrap:anywhere; }
+#delete-workbench .keep-files { color:var(--mint); }
+#delete-error { color:#ffabb1; }
+#delete-error:empty { display:none; }
+@media (max-width:480px) {
+  .remove-workbench b, #manage-project svg { display:none; }
+  #manage-project, #new-project { padding-inline:3px; }
+  #launch .start-line { flex-wrap:wrap; }
 }

@@ -56,8 +56,15 @@ label { display: block; margin: 20px 0 8px; font-weight: 500; }
 .login-panel h2 { font-size: 30px; letter-spacing: .02em; }
 .auth-subtitle { color: var(--dim); margin: 8px 0 28px; font-size: 15px; }
 .login-panel .field { height: 49px; background: var(--side); padding: 0 14px; }
+.login-options { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 12px; margin-top: 12px; }
+.login-options label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; color: var(--dim); font-size: 14px; cursor: pointer; }
+.login-options label:hover, .login-options label:has(:checked) { color: var(--ink); }
+.login-options input { display: block; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--mint); cursor: pointer; }
+.login-options input:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+#remember-info { margin: 2px 0 6px; }
 #show-password { margin-right: -7px; }
 #auth-submit, #register-submit { height: 48px; font-size: 16px; margin: 24px 0 10px; gap: 12px; }
+#auth-form #auth-submit { margin-top: 14px; }
 .auth-switch { display: flex; align-items: center; justify-content: center; color: var(--dim); }
 .auth-switch button { padding: 0 6px; color: var(--mint); font-weight: 550; }
 .auth-switch button:hover:enabled { background: transparent; color: var(--mint); text-decoration: underline; }

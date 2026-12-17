@@ -2,7 +2,7 @@
 
 import asyncio
 import codecs
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 import fcntl
 import getpass
 import hashlib
@@ -390,6 +390,87 @@ async def attach_aris(role):
         await aris_session(role, path)
 
 
+@contextmanager
+def workbench_record(path, recent, *, deleting):
+    """Keep the project and metadata directories pinned until a confirmed rename."""
+    with open_directory(path) as root, ExitStack() as stack:
+        def pin(name, parent, flags):
+            fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
+            stack.callback(os.close, fd)
+            return fd
+
+        # Projects opened in shell mode need only removal from recent history.
+        try:
+            aris = pin(".aris", root, os.O_DIRECTORY)
+            folder = pin("workbench", aris, os.O_DIRECTORY)
+            launch = pin("launch.json", folder, os.O_RDONLY)
+        except FileNotFoundError:
+            require(str(path) in recent, "这个目录没有可删除的工作台", 404)
+            yield dict(path=str(path), configured=False, revision="recent"), None
+            return
+
+        if deleting:
+            lock = pin("launch.lock", folder, os.O_RDWR | os.O_CREAT)
+            require(stat.S_ISREG(os.fstat(lock).st_mode), "无效的工作台锁", 409)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise web.HTTPError(409, reason="项目正在启动，请稍后再试")
+        meta = os.fstat(launch)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_size <= 16 * 1024 * 1024,
+                "工作台记录无法识别，已取消删除", 409)
+        with os.fdopen(launch, "rb", closefd=False) as stream:
+            raw = stream.read(16 * 1024 * 1024 + 1)
+        try:
+            info = json.loads(raw)
+        except ValueError:
+            raise web.HTTPError(409, reason="工作台记录损坏，已取消删除")
+        require(isinstance(info, dict) and info.get("session") == GROUP
+                and info.get("project") == str(path) and info.get("host", "herdr") == "herdr"
+                and isinstance(info.get("roles", {}), dict),
+                "无法确认工作台归属，已取消删除", 409)
+        identity = f"{meta.st_dev}:{meta.st_ino}:{meta.st_mtime_ns}".encode()
+        revision = hashlib.sha256(identity + raw).hexdigest()
+        yield dict(path=str(path), configured=True, revision=revision), (aris, folder, meta, info)
+
+
+def manage_workbench(path, state, confirmation):
+    from aris_layout import detach_layout
+
+    recent = state["recent"]
+    with workbench_record(path, recent, deleting=confirmation is not None) as (details, record):
+        if confirmation is None:
+            return details
+        require(confirmation == details["revision"], "记录已变化，请重新确认删除", 409)
+        remaining = [item for item in recent if item != str(path)]
+
+        def forget():
+            if project() == path:
+                BOUND.unlink(missing_ok=True)
+            save(ARIS_META, dict(mode=None, recent=remaining))
+
+        if record is None:
+            forget()
+            return details
+        aris, folder, meta, info = record
+        backup = "workbench-deleted-" + time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(5)
+        try:
+            with detach_layout(GROUP, path, info):
+                require(os.path.samestat(os.fstat(folder), os.stat("workbench", dir_fd=aris, follow_symlinks=False))
+                        and os.path.samestat(meta, os.stat("launch.json", dir_fd=folder, follow_symlinks=False)),
+                        "工作台已变化，请重新确认", 409)
+                os.rename("workbench", backup, src_dir_fd=aris, dst_dir_fd=aris)
+                try:
+                    forget()
+                except Exception:
+                    os.rename(backup, "workbench", src_dir_fd=aris, dst_dir_fd=aris)
+                    raise
+        except ValueError as exc:
+            raise web.HTTPError(409, reason=str(exc)) from exc
+        details["backup"] = str(path / ".aris" / backup)
+        return details
+
+
 async def aris_action(action, body):
     async with aris_lock():
         state = await aris_state()
@@ -729,6 +810,18 @@ async def workspace_action(method, route, params, body):
     elif route == "aris" and method == "GET":
         async with aris_lock():
             response = await aris_state()
+    elif route == "aris/workbench" and method in ("GET", "DELETE"):
+        path = directory_path(params.get("path"))
+        revision = None
+        if method == "DELETE":
+            revision = body.get("revision")
+            require(isinstance(revision, str) and revision, "请先确认要删除的工作台")
+        async with aris_lock():
+            state = await aris_state()
+            require(not state["running"], "请先停止当前工作台，再管理已保存的项目", 409)
+            response = await asyncio.to_thread(manage_workbench, path, state, revision)
+            if method == "DELETE":
+                response["state"] = await aris_state()
     elif route == "aris/directories" and method == "GET":
         response = directories(params.get("path", ""))
     elif route == "aris/directory" and method == "POST":

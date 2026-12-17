@@ -40,6 +40,24 @@ async function until(test, description) {
   }
 }
 
+async function checkContextMenu(page, selector, blocked) {
+  const target = page.locator(selector);
+  await target.waitFor();
+  // Capture before xterm can stop propagation, then inspect the event after dispatch.
+  const observation = await page.evaluateHandle(() => {
+    const result = {};
+    window.addEventListener('contextmenu', event => { result.event = event; }, { capture: true, once: true });
+    return result;
+  });
+  await target.click({ button: 'right' });
+  const menu = await observation.evaluate(({ event }, selector) => event && ({
+    target: !!event.target.closest(selector), button: event.button, prevented: event.defaultPrevented,
+  }), selector);
+  await observation.dispose();
+  await page.keyboard.press('Escape'); // Dismiss any tmux menu in the active pane.
+  assert.deepEqual(menu, { target: true, button: 2, prevented: blocked }, 'Context menu on ' + selector);
+}
+
 async function checkPaneSelections(page, marker, inputs) {
   const targets = { main: marker, engineer: 'engineer-' + marker, writer: 'writer-' + marker };
   const rows = {};
@@ -84,7 +102,7 @@ async function checkPaneSelections(page, marker, inputs) {
   console.log('Shift-drag and copy across all three terminal panes passed');
 }
 
-async function exercise(page, url, password, project) {
+async function exercise(page, url, password, project, key) {
   const errors = [];
   const layoutErrors = [];
   const socketCounts = new Map();
@@ -307,6 +325,11 @@ async function exercise(page, url, password, project) {
   await page.locator('#preview-text').filter({ hasText: 'resumed' }).waitFor();
   assert.equal(await page.textContent('#preview-title'), 'report.md');
   await page.click('#close-preview');
+  await checkContextMenu(page, '#file-search', false);
+  for (const role of ['main', 'engineer', 'writer']) {
+    await checkContextMenu(page, '#term-' + role + ' .xterm-screen', true);
+  }
+  console.log('Context menus in three terminal panes and the file search box passed');
   await page.click('#action');
   const [stopped] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === '/api/aris/stop'),
@@ -317,6 +340,29 @@ async function exercise(page, url, password, project) {
   await page.locator('#recent-list').filter({ hasText: path.basename(project) }).waitFor();
   await capture('recent');
   console.log('View continuity, command palette, stop confirmation and recent projects passed');
+
+  const remove = page.locator('#recent-list .remove-workbench');
+  await remove.click();
+  await page.waitForSelector('#delete-workbench[open]');
+  assert.equal(await page.textContent('#confirm-delete'), '移除记录');
+  await page.click('#cancel-delete');
+  const binding = path.join(project,'.aris/workbench/launch.json');
+  fs.mkdirSync(path.dirname(binding),{recursive:true});
+  fs.writeFileSync(binding, JSON.stringify({session:'tmuxx-aris-'+key,project,roles:{}}));
+  await remove.click();
+  await page.waitForSelector('#delete-workbench[open]');
+  assert.equal(await page.textContent('#confirm-delete'), '删除工作台');
+  assert.equal(await page.textContent('#delete-path'), project);
+  await capture('deletion');
+  await page.keyboard.press('Escape');
+  assert(fs.existsSync(binding));
+  await remove.click();
+  await page.click('#confirm-delete');
+  await remove.waitFor({state:'detached'});
+  assert(!fs.existsSync(binding));
+  assert(fs.existsSync(file));
+  assert(fs.readdirSync(path.join(project,'.aris')).some(n=>n.startsWith('workbench-deleted-')));
+  console.log('Workbench removal, cancellation, local backup and research file preservation passed');
 
   const next = path.join(path.dirname(project), '研究 02');
   await page.click('#new-project');
@@ -361,6 +407,9 @@ async function exercise(page, url, password, project) {
     assert(visible, 'SuperARIS prompt clipped after scrolling down at ' + size.width + 'px');
   }
   console.log('SuperARIS scrollback and last-line visibility passed');
+  await page.setViewportSize(desktop);
+  await checkContextMenu(page, '#term-superaris .xterm-screen', true);
+  console.log('SuperARIS wizard context menu passed');
   assert.deepEqual(errors, [], 'Uncaught browser errors');
   assert.deepEqual(layoutErrors, [], 'Clipped or overflowing workspace');
   console.log('New directory, Chinese wizard prompt and desktop/mobile layouts passed');
@@ -400,7 +449,7 @@ async function main() {
       executablePath: chrome, env, args: ['--no-proxy-server', '--disable-background-networking'],
     });
     const page = await browser.newPage({ viewport: desktop });
-    await exercise(page, url, password, project);
+    await exercise(page, url, password, project, key);
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (server && server.exitCode === null && !server.signalCode) {

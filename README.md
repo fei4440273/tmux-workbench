@@ -1,8 +1,14 @@
-# tmux 工作台 V2.0
+# tmux 工作台 V2.1
 
 此包用于在一台 Linux 机器上运行浏览器工作台。Web 管理员拥有启动服务的 Linux 账号的终端权限。请用自己的普通账号解压，放在其私有目录内。
 
-## 本版要点
+## V2.1 新增功能
+
+- 登录页可选择「记住用户名」和「记住密码」。密码交给浏览器的密码管理器保存，实际提示与填充取决于浏览器设置。在公共设备上请保持两项都不勾选。
+- 普通终端和 ARIS 终端内右键操作交给终端处理。搜索框等网页区域保留浏览器菜单。
+- 停止当前工作台后，在「最近项目」中点击「删除」并确认。协作工作台的旧记录备份在项目的 `.aris/workbench-deleted-*` 目录，保留代码与成果。仅用终端打开过的项目可以从最近列表移除。
+
+## 主要功能
 
 - 管理员可以审批网页账号。普通用户通过独立容器共享计算资源。
 - 在 ARIS 中打开最近项目，使用中文协作向导，或并排运行三个终端。可在侧栏查看 Markdown、CSV 和 TSV 研究成果。
@@ -10,7 +16,7 @@
 
 ## 下载安装包
 
-请从 [v2.0.0 发布页](https://github.com/fei4440273/tmux-workbench/releases/tag/v2.0.0) 的 Assets 下载部署包及其同名 `.sha256` 文件。此仓库为私有仓库，请先登录有访问权限的 GitHub 账号。
+请从 [v2.1.0 发布页](https://github.com/fei4440273/tmux-workbench/releases/tag/v2.1.0) 的 Assets 下载部署包及其同名 `.sha256` 文件。此仓库为私有仓库，请先登录有访问权限的 GitHub 账号。
 
 | 部署包 | 内容 |
 | --- | --- |
@@ -22,7 +28,7 @@ Git 仓库包含可编辑的前后端代码、启动脚本、配置和校验值�
 如已登录 GitHub CLI，也可以在目标机空目录里运行
 
 ```bash
-gh release download v2.0.0 --repo fei4440273/tmux-workbench --pattern 'tmux-workbench-linux-x86_64.tar.gz*'
+gh release download v2.1.0 --repo fei4440273/tmux-workbench --pattern 'tmux-workbench-linux-x86_64.tar.gz*'
 ```
 
 ## 快速部署

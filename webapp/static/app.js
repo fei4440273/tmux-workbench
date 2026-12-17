@@ -102,6 +102,71 @@ function passwordIssue(password, confirmation) {
   if (password !== confirmation) return '两次输入的密码不一致，请重新确认。';
   return '';
 }
+const rememberName = $('remember-username');
+const rememberPassword = $('remember-password');
+const loginPreferences = 'tmux-login-preferences';
+let restoredAccount = '';
+
+function readLoginPreferences() {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(loginPreferences));
+    if (typeof prefs?.username === 'string' && prefs.username.length <= 32)
+      return {username:prefs.username, rememberPassword:prefs.rememberPassword === true};
+  } catch {}
+  return {username:'', rememberPassword:false};
+}
+function saveLoginPreferences(username, savePassword) {
+  try {
+    if (username) localStorage.setItem(loginPreferences, JSON.stringify({username, rememberPassword:savePassword}));
+    else localStorage.removeItem(loginPreferences);
+  } catch {} // Storage may be blocked by the browser.
+}
+function updateLoginOptions() {
+  $('password').autocomplete = rememberPassword.checked ? 'current-password' : 'off';
+  $('remember-info').hidden = !rememberPassword.checked;
+}
+function restoreLoginOptions(name) {
+  const prefs = readLoginPreferences();
+  restoredAccount = prefs.username;
+  const username = name || prefs.username;
+  $('username').value = username;
+  rememberName.checked = !!username && username === prefs.username;
+  rememberPassword.checked = rememberName.checked && prefs.rememberPassword;
+  updateLoginOptions();
+}
+rememberName.addEventListener('change', () => {
+  if (!rememberName.checked) {
+    rememberPassword.checked = false;
+    saveLoginPreferences('', false);
+  }
+  updateLoginOptions();
+});
+rememberPassword.addEventListener('change', () => {
+  if (rememberPassword.checked) rememberName.checked = true;
+  else {
+    const prefs = readLoginPreferences();
+    if (prefs.username) saveLoginPreferences(prefs.username, false);
+  }
+  updateLoginOptions();
+});
+$('username').addEventListener('input', () => {
+  if (restoredAccount && $('username').value.trim() !== restoredAccount) {
+    restoredAccount = '';
+    rememberPassword.checked = false;
+    $('password').value = '';
+    revealPassword(false);
+    updateLoginOptions();
+  }
+});
+async function rememberLogin(username, password, saveName, savePassword) {
+  saveLoginPreferences(saveName ? username : '', savePassword);
+  // Only the browser's password manager may persist the submitted secret.
+  if (!savePassword || !window.PasswordCredential || !navigator.credentials?.store) return;
+  try {
+    await navigator.credentials.store(new PasswordCredential({id:username, password}));
+  } catch {} // The browser may decline the save request. Login still succeeds.
+}
+
 function switchAuth(register, name = '', message = '') {
   $('auth-form').hidden = register;
   $('register-form').hidden = !register;
@@ -114,8 +179,12 @@ function switchAuth(register, name = '', message = '') {
   $('register-error').textContent = '';
   $('auth-error').textContent = '';
   const field = register ? $('register-username') : $('username');
-  field.value = name;
-  if (!matchMedia('(pointer: coarse)').matches) field.focus();
+  if (register) field.value = name;
+  else restoreLoginOptions(name);
+  if (!matchMedia('(pointer: coarse)').matches) {
+    if (!register && field.value) $('password').focus();
+    else field.focus();
+  }
 }
 $('auth-switch').addEventListener('click', () => switchAuth(true, $('username').value.trim()));
 $('back-to-login').addEventListener('click', () => switchAuth(false, $('register-username').value.trim()));
@@ -147,14 +216,20 @@ $('auth-form').addEventListener('submit', async event => {
   $('auth-error').textContent = '';
   try {
     const body = { username: $('username').value.trim(), password: $('password').value };
+    const saveName = rememberName.checked, savePassword = rememberPassword.checked;
+    rememberName.disabled = rememberPassword.disabled = true;
     const data = await api('/api/login', { method: 'POST', quiet: true, body });
+    void rememberLogin(data.user.username, body.password, saveName, saveName && savePassword);
     $('auth-form').reset();
     revealPassword(false);
     await showWorkspace(data);
   } catch (error) {
     if (user) showAuth();
     $('auth-error').textContent = error.message;
-  } finally { $('auth-submit').disabled = $('auth-switch').disabled = false; }
+  } finally {
+    rememberName.disabled = rememberPassword.disabled = false;
+    $('auth-submit').disabled = $('auth-switch').disabled = false;
+  }
 });
 
 function showAuth() {
