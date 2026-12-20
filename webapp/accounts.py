@@ -4,6 +4,7 @@ The original admin secret stays in password.json so the existing offline reset
 command and the web password form always use the same credential.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -84,6 +85,60 @@ class Accounts:
             # person's old container or disk, even if a numeric ID is reused.
             db.execute("""CREATE TABLE IF NOT EXISTS workspace_keys(
                            uid INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE)""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS trusted_devices(
+                token_hash TEXT PRIMARY KEY, uid INTEGER NOT NULL,
+                credential_version TEXT NOT NULL, expires INTEGER NOT NULL)""")
+            db.execute("CREATE INDEX IF NOT EXISTS device_owner ON trusted_devices(uid)")
+            db.execute("DELETE FROM trusted_devices WHERE expires<=?", (int(time.time()),))
+
+    @staticmethod
+    def _fingerprint(value):
+        return hashlib.sha256(value.encode()).hexdigest()
+
+    def trusted_device(self, token):
+        if not token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        with self._transaction() as db:
+            row = db.execute("""SELECT d.uid,u.username,d.expires,d.credential_version
+                FROM trusted_devices d JOIN users u ON d.uid=u.id
+                WHERE token_hash=? AND expires>? AND u.status='active'""",
+                (self._fingerprint(token), int(time.time()))).fetchone()
+        if row:
+            # Also invalidate devices if the admin password was reset offline.
+            credential = self.credential(row["uid"])
+            if credential and row["credential_version"] == self._fingerprint(credential["digest"]):
+                return dict(username=row["username"], expires=row["expires"])
+
+    def remember_device(self, uid, previous, *, renew):
+        uid = _uid(uid)
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        version = self._fingerprint(self.credential(uid)["digest"])
+        with self._transaction() as db:
+            db.execute("DELETE FROM trusted_devices WHERE expires<=?", (now,))
+            old = self._fingerprint(previous)
+            if renew:
+                expires = now + 30 * 86400
+            else:
+                row = db.execute("""SELECT expires FROM trusted_devices
+                    WHERE token_hash=? AND uid=? AND credential_version=?""", (old, uid, version)).fetchone()
+                if not row:
+                    raise ValueError("设备信任已失效，请输入密码登录")
+                expires = row[0]
+            db.execute("DELETE FROM trusted_devices WHERE token_hash=?", (old,))
+            db.execute("INSERT INTO trusted_devices VALUES (?,?,?,?)",
+                       (self._fingerprint(token), uid, version, expires))
+        return token, expires
+
+    def forget_device(self, token):
+        if token:
+            with self._transaction() as db:
+                db.execute("DELETE FROM trusted_devices WHERE token_hash=?", (self._fingerprint(token),))
+
+    def forget_user_devices(self, uid):
+        with self._transaction() as db:
+            db.execute("DELETE FROM trusted_devices WHERE uid=?", (_uid(uid),))
 
     def workspace_key(self, uid):
         with self._transaction() as db:

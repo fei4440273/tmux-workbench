@@ -8,9 +8,16 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2358e3be'/%3E%3Cpath d='M7 9l7 7-7 7m10-1h8' fill='none' stroke='%230b1016' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/themes.css">
+  <link rel="stylesheet" href="/documents.css">
   <script src="/vendor/xterm.js" defer></script>
   <script src="/vendor/addon-fit.js" defer></script>
   <script src="/scroll.js" defer></script>
+  <script src="/device.js" defer></script>
+  <script src="/aris-reader.js" defer></script>
+  <script src="/document-links.js" defer></script>
+  <script src="/documents.js" defer></script>
+  <script src="/themes.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -60,14 +67,14 @@
         </div>
         <label for="password">密码</label>
         <div class="field"><svg><use href="#key"/></svg>
-          <input id="password" name="password" type="password" autocomplete="off" required maxlength="512" placeholder="输入密码">
+          <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512" placeholder="输入密码">
           <button id="show-password" type="button" class="icon" aria-label="显示密码" aria-pressed="false" title="显示密码"><svg><use href="#eye"/></svg></button>
         </div>
         <div class="login-options">
           <label><input type="checkbox" id="remember-username" autocomplete="off">记住用户名</label>
           <label><input type="checkbox" id="remember-password" autocomplete="off" aria-describedby="remember-info">记住密码</label>
         </div>
-        <p id="remember-info" class="field-hint" hidden>密码由浏览器管理，建议仅在个人设备上使用。</p>
+        <p id="remember-info" class="field-hint" role="status" hidden></p>
         <p id="auth-error" class="form-error" role="alert"></p>
         <button id="auth-submit" type="submit" class="primary wide">登录 <svg><use href="#arrow"/></svg></button>
         <div class="auth-switch">还没有账号？<button id="auth-switch" type="button">申请注册</button></div>
@@ -122,6 +129,7 @@
         <button id="users-button" aria-haspopup="dialog" hidden>
           <svg><use href="#people"/></svg>用户管理<span id="pending-badge" hidden></span><svg><use href="#chevron"/></svg>
         </button>
+        <button id="theme-button" aria-label="切换主题" aria-haspopup="dialog" hidden></button>
         <div class="account">
           <span id="avatar"></span><div><strong id="account-name"></strong><small id="account-role"></small></div>
           <button id="password-button" class="icon" title="修改密码" aria-label="修改密码"><svg><use href="#key"/></svg></button>
@@ -137,6 +145,7 @@
         <div id="session-actions" hidden>
           <button id="connect-button" title="断开终端连接"><span id="connection-status" role="status">连接中</span><span id="connect-label">断开</span></button>
           <span class="divider"></span>
+          <button id="documents-button" title="打开工作目录中的文档" aria-label="打开文档" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9ZM14 3v6h6M8 13h8M8 17h5"/></svg><span>文档</span></button>
           <button id="settings-button" class="icon" aria-label="滚动和字号设置" title="滚动和字号设置" aria-expanded="false" aria-controls="settings"><svg><use href="#sliders"/></svg></button>
           <button id="expand-terminal" class="icon" aria-label="专注模式" aria-pressed="false" title="专注模式"><svg><use href="#maximize"/></svg></button>
           <button id="more-button" class="icon" aria-label="会话操作" title="会话操作" aria-expanded="false" aria-controls="session-menu"><svg viewBox="0 0 24 24"><path stroke-width="3.5" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>

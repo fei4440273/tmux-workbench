@@ -61,7 +61,8 @@ label { display: block; margin: 20px 0 8px; font-weight: 500; }
 .login-options label:hover, .login-options label:has(:checked) { color: var(--ink); }
 .login-options input { display: block; width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--mint); cursor: pointer; }
 .login-options input:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
-#remember-info { margin: 2px 0 6px; }
+#remember-info { margin: 2px 0 4px; line-height: 1.6; }
+#password:read-only::placeholder { color: var(--mint); }
 #show-password { margin-right: -7px; }
 #auth-submit, #register-submit { height: 48px; font-size: 16px; margin: 24px 0 10px; gap: 12px; }
 #auth-form #auth-submit { margin-top: 14px; }
@@ -171,6 +172,7 @@ body.terminal-expanded :is(.sidebar, #toggle-sidebar, .topbar > .divider, .crumb
 
 /* Dialogs and compact displays */
 dialog { background: var(--side); border: 1px solid #334454; padding: 24px; width: min(440px, calc(100vw - 28px)); color: var(--ink); border-radius: 16px; box-shadow: 0 20px 90px #0009; max-height: 93dvh; }
+#logout-dialog .dialog-actions { flex-wrap: wrap; gap: 8px; }
 dialog::backdrop { background: #03080cb8; }
 dialog h2 { font-size: 19px; }
 dialog p { margin: 10px 0; overflow-wrap: anywhere; color: var(--dim); }

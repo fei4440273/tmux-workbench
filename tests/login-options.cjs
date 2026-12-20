@@ -1,176 +1,231 @@
-// Run with Node 20+, playwright-core and Chrome: node tests/login-options.cjs
+// Node 20+, playwright-core, Chrome, tmux and Python 3.11+. Run: node tests/login-options.cjs
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { createHash, randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { chromium } = require('playwright-core');
 
-const origin = 'https://workbench.test';
-const assets = path.join(__dirname, '..', 'webapp', 'static');
-const password = () => randomBytes(18).toString('hex');
-const accounts = { alice: password(), bob: password() };
-const rejected = password();
-const registration = password();
+async function freePort() {
+  const listener = net.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '127.0.0.1', resolve);
+  });
+  const port = listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  return String(port);
+}
 
-async function exercise(page) {
+async function exercise(origin, env, profile, password) {
+  const rejected = randomBytes(18).toString('hex');
   const errors = [];
-  const saved = [];
-  let session = null;
-  page.setDefaultTimeout(5000);
-  page.on('pageerror', error => errors.push(error.message));
-  // Every request is fulfilled here. The test never connects to a running server.
-  await page.route('**/*', route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (url.origin !== origin) return route.abort();
-    const file = url.pathname === '/' ? '/index.html' : url.pathname;
-    if (/^\/(?:vendor\/)?[\w.-]+\.(?:js|css|html)$/.test(file)) {
-      return route.fulfill({ path: path.join(assets, file) });
-    }
-    const json = (body, status = 200) => route.fulfill({ json: body, status });
-    switch (request.method() + ' ' + url.pathname) {
-      case 'GET /api/me': return session ? json(session) : json({ error: '未登录' }, 401);
-      case 'POST /api/login': {
-        const { username, password } = request.postDataJSON();
-        if (!accounts[username] || accounts[username] !== password) return json({ error: '登录失败' }, 401);
-        session = { user: { id: username, username, role: 'user' }, csrf: 'test' };
-        return json(session);
-      }
-      case 'GET /api/targets': return json({ targets: [] });
-      case 'POST /api/logout': session = null; return json({});
-      case 'POST /api/register': return json({ message: '等待审核' });
-      default: errors.push('Unexpected request to ' + url.pathname); return route.abort();
-    }
-  });
-
-  // Use Chrome's PasswordCredential constructor but never write to a real password manager.
-  await page.exposeFunction('observeStore', (id, value, native) => {
-    saved.push({ id, matches: value === accounts[id], native });
-  });
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'credentials', { value: {
-      async store(credential) {
-        await window.observeStore(credential.id, credential.password, credential instanceof PasswordCredential);
-        return credential;
-      },
-      async get() { return null; },
-      async preventSilentAccess() {},
-    } });
-  });
-
-  const username = page.locator('#username');
-  const rememberName = page.locator('#remember-username');
-  const rememberPassword = page.locator('#remember-password');
-  async function checkStorage() {
-    const state = await page.context().storageState({ indexedDB: true });
-    const all = JSON.stringify([state, await page.evaluate(() => ({ ...sessionStorage }))]);
-    for (const secret of [...Object.values(accounts), rejected, registration]) {
-      assert(!all.includes(secret), 'A password was written to page storage');
-    }
-  }
-  async function checkForm(name, storePassword) {
+  let context, page;
+  async function restart() {
+    // Closing a persistent context exits Chrome. Keep only its temporary user-data directory.
+    if (context) await context.close();
+    context = await chromium.launchPersistentContext(profile, {
+      executablePath: process.env.CHROME || '/usr/bin/google-chrome',
+      env, serviceWorkers: 'block', args: ['--no-proxy-server', '--disable-background-networking'],
+    });
+    context.setDefaultTimeout(7000);
+    await context.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    page = context.pages()[0];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(origin);
     await page.waitForSelector('#auth-form');
-    assert.equal(await username.inputValue(), name);
-    assert.equal((await page.inputValue('#password')).length, 0, 'Page filled in a password');
-    assert.equal(await rememberName.isChecked(), Boolean(name));
-    assert.equal(await rememberPassword.isChecked(), storePassword);
+  }
+  async function checkStorage() {
+    const state = await context.storageState({ indexedDB: true });
+    const contents = JSON.stringify([state, await page.evaluate(() => ({ ...sessionStorage }))]);
+    assert(!contents.includes(password) && !contents.includes(rejected), 'A password reached browser storage');
+  }
+  async function checkDevice(trusted) {
+    const response = await context.request.get(origin + '/api/device', { maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    const { device } = await response.json();
+    if (trusted) {
+      assert.equal(device?.username, 'admin');
+      const remaining = device.expires - Date.now() / 1000;
+      assert(Math.abs(remaining - 30 * 86400) < 120, 'Expected 30 days of device trust');
+      const cookies = await context.cookies(origin + '/api/device');
+      assert(cookies.some(c => c.httpOnly && c.sameSite === 'Strict' && Math.abs(c.expires - device.expires) < 5),
+        'Missing persistent HttpOnly device cookie');
+    } else {
+      assert.equal(device, null);
+    }
     await checkStorage();
   }
-  async function submit(secret, success) {
-    await page.fill('#password', secret);
-    await page.click('#auth-submit');
-    await page.waitForSelector(success ? '#workspace' : '#auth-error:not(:empty)');
-    await checkStorage();
+  async function checkForm(name, trusted) {
+    await page.waitForSelector('#auth-form');
+    await page.waitForFunction(([name, trusted]) => {
+      const input = document.getElementById('password');
+      return document.getElementById('username').value === name && input.required === !trusted;
+    }, [name, trusted]);
+    assert.equal((await page.inputValue('#password')).length, 0, 'The password field was prefilled');
+    assert.equal(await page.isChecked('#remember-username'), Boolean(name));
+    assert.equal(await page.isChecked('#remember-password'), trusted);
+    await checkDevice(trusted);
   }
-  async function logoutAndRefresh(name, storePassword) {
+  async function login(secret, destination = '#workspace') {
+    if (secret) {
+      await page.fill('#password', secret);
+      await page.check('#remember-password');
+      assert(await page.isChecked('#remember-username'));
+    } else {
+      await checkForm('admin', true);
+    }
+    const [request] = await Promise.all([
+      page.waitForRequest(r => r.method() === 'POST' && r.url() === origin + '/api/login'),
+      page.click('#auth-submit'),
+    ]);
+    if (!secret) {
+      const body = request.postDataJSON();
+      assert(body.useDevice && !('password' in body), 'Device login must omit the password');
+    }
+    await page.waitForSelector(destination);
+    assert.equal(await page.textContent(destination === '#workspace' ? '#account-name' : '#account'), 'admin');
+    await checkDevice(true);
+  }
+  async function logout(keep, aris = false) {
     await page.click('#logout');
-    await checkForm(name, storePassword);
-    await page.reload();
-    await checkForm(name, storePassword);
+    await page.waitForSelector('#logout-dialog');
+    await page.click(keep ? '#logout-keep' : '#logout-forget');
+    if (aris) await page.click('#login a');
+    await checkForm('admin', keep);
+    assert.equal((await context.request.get(origin + '/api/me')).status(), 401);
   }
+  try {
+    await restart();
+    await checkForm('', false);
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.fill('#username', 'admin');
+    await page.check('#remember-password');
+    assert(await page.isChecked('#remember-username'));
+    assert(await page.evaluate(() => {
+      const form = document.getElementById('auth-form');
+      return document.documentElement.scrollWidth <= innerWidth && form.scrollWidth <= form.clientWidth + 1;
+    }), 'Login options overflow at 320px');
+    await page.uncheck('#remember-username');
+    assert(!await page.isChecked('#remember-password'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await login(password);
+    await restart();
+    await login();
+    await logout(true);
+    await login();
+    await logout(false);
+    await restart();
+    await checkForm('admin', false);
+    console.log('Browser restart, one-click login, keep device and forget device passed');
 
-  await page.goto(origin);
-  await checkForm('', false);
-  await page.setViewportSize({ width: 320, height: 640 });
-  await rememberPassword.check();
-  assert(await rememberName.isChecked(), 'Remember password must enable remember username');
-  assert(await page.evaluate(() => {
-    const form = document.getElementById('auth-form');
-    const controls = [...form.querySelectorAll('input[type=checkbox]')].map(el => el.labels[0]);
-    return document.documentElement.scrollWidth <= innerWidth && form.scrollWidth <= form.clientWidth + 1 &&
-      controls.length === 2 && controls.every(label => {
-        const box = label.getBoundingClientRect();
-        return box.left >= 0 && box.right <= innerWidth && box.width > 0;
-      });
-  }), 'Login options overflow at 320px');
-  await rememberName.uncheck();
-  assert(!await rememberPassword.isChecked(), 'Clearing username must clear password consent');
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  await username.fill('alice');
-  await rememberPassword.check();
-  await submit(rejected, false);
-  assert.deepEqual(saved, []);
-  await page.reload();
-  await checkForm('', false);
-  await username.fill('alice');
-  await rememberName.check();
-  await submit(accounts.alice, true);
-  await logoutAndRefresh('alice', false);
-  assert.deepEqual(saved, []);
-  console.log('Mobile layout, option dependencies, failed login and username-only login passed');
-
-  await rememberPassword.check();
-  await submit(accounts.alice, true);
-  await logoutAndRefresh('alice', true);
-  const expected = [{ id: 'alice', matches: true, native: true }];
-  assert.deepEqual(saved, expected);
-  await page.fill('#password', accounts.alice);
-  await username.fill('bob');
-  assert.equal((await page.inputValue('#password')).length, 0, 'Password followed a different account');
-  assert(await rememberName.isChecked());
-  assert(!await rememberPassword.isChecked(), 'Password consent followed a different account');
-  await submit(rejected, false);
-  await page.reload();
-  await checkForm('alice', true);
-
-  await page.click('#auth-switch');
-  await page.waitForSelector('#register-form');
-  assert(!await rememberPassword.isVisible() && !await rememberName.isVisible());
-  await page.fill('#register-username', 'charlie');
-  await page.fill('#register-password', registration);
-  await page.fill('#confirm-password', registration);
-  await page.click('#register-submit');
-  await page.waitForSelector('#auth-result');
-  assert.equal(await username.inputValue(), 'charlie');
-  assert(!await rememberPassword.isChecked());
-  await checkStorage();
-  await page.reload();
-  await checkForm('alice', true);
-  await rememberPassword.uncheck();
-  await page.reload();
-  await checkForm('alice', false);
-  await username.fill('bob');
-  await submit(accounts.bob, true);
-  await logoutAndRefresh('bob', false);
-  await rememberName.uncheck();
-  await page.reload();
-  await checkForm('', false);
-  await username.fill('bob');
-  await submit(accounts.bob, true);
-  await logoutAndRefresh('', false);
-  assert.deepEqual(saved, expected, 'Unexpected password manager call');
-  assert.deepEqual(errors, []);
-  console.log('Credential handoff, registration, account switching, opt-out and password storage checks passed');
+    // A legacy checkbox preference is not proof of authorization.
+    await page.evaluate(() => localStorage.setItem('tmux-login-preferences',
+      JSON.stringify({ username: 'admin', rememberPassword: true })));
+    await page.reload();
+    await checkForm('admin', false);
+    await page.fill('#password', rejected);
+    await page.check('#remember-password');
+    await page.click('#auth-submit');
+    await page.waitForSelector('#auth-error:not(:empty)');
+    await checkDevice(false);
+    await page.reload();
+    await checkForm('admin', false);
+    await login(password);
+    await logout(true);
+    // Another tab revokes trust while this login form is already open.
+    const removal = await context.request.delete(origin + '/api/device', { headers:{ Origin:origin }, data:{} });
+    assert.equal(removal.status(), 200);
+    await page.click('#auth-submit');
+    await page.waitForSelector('#auth-error:not(:empty)');
+    await checkForm('admin', false);
+    await login(password);
+    await logout(true);
+    await page.click('#auth-switch');
+    await page.waitForSelector('#register-form');
+    assert(!await page.isVisible('#remember-password') && !await page.isVisible('#remember-username'));
+    await page.fill('#register-password', rejected);
+    await page.fill('#confirm-password', rejected);
+    await page.click('#back-to-login');
+    await checkForm('admin', true);
+    await page.fill('#username', 'another-user');
+    assert(!await page.isChecked('#remember-password'), 'Device trust followed a different account');
+    assert(await page.locator('#password').evaluate(el => el.required));
+    await page.click('#auth-submit');
+    assert(await page.isVisible('#auth-form'));
+    await page.reload();
+    await checkForm('admin', true);
+    await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'DELETE' && r.url() === origin + '/api/device' && r.ok()),
+      page.uncheck('#remember-password'),
+    ]);
+    await page.waitForFunction(() => document.getElementById('password').required);
+    await checkDevice(false);
+    await restart();
+    await checkForm('admin', false);
+    await login(password);
+    await page.goto(origin + '/superaris');
+    await page.waitForSelector('#choose-folder');
+    await page.click('#logout');
+    await page.waitForSelector('#logout-dialog');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#logout-dialog', { state: 'hidden' });
+    assert.equal((await context.request.get(origin + '/api/me')).status(), 200);
+    await logout(true, true);
+    await login(null, '#choose-folder');
+    await logout(false, true);
+    console.log('SuperARIS cancel, keep device, one-click return and forget device passed');
+    await page.uncheck('#remember-username');
+    await page.reload();
+    await checkForm('', false);
+    assert.deepEqual(errors, []);
+    console.log('Failed login, legacy preference, account changes, opt-out and storage checks passed');
+  } finally {
+    await context?.close();
+  }
 }
 
 async function main() {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const root = fs.mkdtempSync('/tmp/wb-login-');
+  const app = path.join(root, 'app');
+  const key = createHash('sha256').update(app).digest('hex').slice(0, 16);
+  const python = process.env.PYTHON || 'python3';
+  const env = {
+    HOME: path.join(root, 'home'), WB_ROOT: path.join(root, 'home', 'projects'),
+    XDG_STATE_HOME: path.join(root, 'state'), TMPDIR: root, TMUX_TMPDIR: root,
+    WB_TMUX: 'system', PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8', SHELL: '/bin/bash',
+  };
+  let server;
   try {
-    await exercise(await browser.newPage({ serviceWorkers: 'block' }));
+    for (const entry of ['webapp', 'bin', 'config', 'integration', 'host-v1/python']) {
+      fs.cpSync(path.join(__dirname, '..', entry), path.join(app, entry), { recursive: true });
+    }
+    fs.mkdirSync(env.WB_ROOT, { recursive: true });
+    env.WB_PORT = await freePort();
+    const args = ['-I', '-B', 'webapp/server.py'];
+    const init = execFileSync(python, [...args, 'init'], { cwd: app, env, encoding: 'utf8' });
+    const password = init.match(/初始密码\s+(\S+)/)?.[1];
+    assert(password, 'Expected a new admin in temporary state');
+    server = spawn(python, [...args, 'serve'], { cwd: app, env, stdio: ['ignore', 'ignore', 'inherit'] });
+    const pidfile = path.join(env.XDG_STATE_HOME, 'tmux-web', key, 'server.json');
+    for (let i = 0; i < 120 && server.exitCode === null && !fs.existsSync(pidfile); i++) await sleep(50);
+    assert.equal(JSON.parse(fs.readFileSync(pidfile, 'utf8')).pid, server.pid);
+    await exercise('http://127.0.0.1:' + env.WB_PORT, env, path.join(root, 'profile'), password);
   } finally {
-    await browser.close();
+    if (server && server.exitCode === null && !server.signalCode) {
+      server.kill();
+      for (let i = 0; i < 50 && server.exitCode === null && !server.signalCode; i++) await sleep(50);
+      if (server.exitCode === null && !server.signalCode) server.kill('SIGKILL');
+    }
+    for (const group of ['tmuxx-aris-', 'workbench-']) {
+      spawnSync('tmux', ['-L', group + key, 'kill-server'], { env, stdio: 'ignore', timeout: 3000 });
+    }
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

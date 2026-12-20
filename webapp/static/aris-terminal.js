@@ -54,18 +54,13 @@ function connect(role, retry = 0) {
     // Some CLIs send their own dark RGB text even on a dark terminal.
     minimumContrastRatio: 6,
     cursorBlink: true,
-    theme: {
-      background: getComputedStyle(host).getPropertyValue('--terminal').trim(),
-      foreground: '#f5f9ff', cursor: '#96ffce', cursorAccent: '#081012',
-      selectionBackground: '#275471', selectionForeground: '#ffffff',
-      red: '#ff9da7', green: '#8beeb5', yellow: '#ffdb89', blue: '#93c8ff',
-      magenta: '#e3b4ff', cyan: '#7be7f6', white: '#e4edf6', brightBlack: '#b2c1d2'
-    }
+    theme: WorkbenchTheme.terminal()
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(host);
   window.WorkbenchScroll.attach(term);
+  DocumentLinks.attach(term, openDocument);
   host.onpointerdown = event => {
     if (event.button !== 0) return;
     for (const c of clients.values()) {

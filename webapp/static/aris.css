@@ -157,6 +157,7 @@ mark { background: var(--gold); color: #191309; border-radius: 2px; }
 
 /* Dialogs and navigation */
 dialog { width: min(418px,calc(100vw - 24px)); padding: 20px; background: var(--side); color: var(--ink); border:1px solid #324151; border-radius: 14px; box-shadow: 0 24px 80px #0009; max-height: 91dvh; }
+#logout-dialog .dialog-actions { flex-wrap: wrap; gap: 8px; }
 dialog::backdrop { background: #02060db5; backdrop-filter: blur(3px); }
 dialog header { justify-content: space-between; margin-bottom: 12px; }
 dialog h2 { font-size: 17px; }

@@ -1,6 +1,7 @@
 """Web gateway and isolated tmux workspace worker."""
 
 import asyncio
+import base64
 import codecs
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 import fcntl
@@ -91,6 +92,7 @@ PORT = int(os.getenv("WB_PORT", "47474"))
 if not 1 <= PORT <= 65535:
     sys.exit("WB_PORT 需要在 1 到 65535 之间")
 ORIGIN = os.getenv("WB_ORIGIN", "").rstrip("/")
+DEVICE_COOKIE = ("__Secure-" if ORIGIN else "") + COOKIE + "_device"
 if ORIGIN and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?", ORIGIN):
     sys.exit("WB_ORIGIN 须为 https://域名 或 https://域名:端口")
 LOGINS = {}
@@ -521,8 +523,92 @@ PREVIEW_TYPES = {".txt", ".md", ".json", ".csv", ".tex", ".log", ".py", ".html",
                  ".yaml", ".yml", ".tsv", ".rst"}
 
 
+# Read inside the same workspace process as the terminal. Keep each response,
+# including base64 and JSON, below the worker's 2 MiB RPC limit.
+DOCUMENT_TYPES = PREVIEW_TYPES | {".markdown", ".htm", ".pdf", ".png", ".jpg", ".jpeg",
+                                  ".gif", ".webp", ".docx", ".pptx", ".xlsx"}
+DOCUMENT_CHUNK = 1024 * 1024
+DOCUMENT_LIMIT = 32 * DOCUMENT_CHUNK
+
+
+def private_document_path(path):
+    areas = [STATE, BASE]
+    if SPACES:
+        areas.extend((SPACES.root, SPACES.runtime))
+        if SPACES.runtime.parent.name == "access":
+            areas.append(SPACES.runtime.parent)
+    return any(path.is_relative_to(area) for area in areas)
+
+
+def document_folder(path, base):
+    entries = []
+    with open_directory(path) as fd, os.scandir(fd) as items:
+        for entry in items:
+            name = entry.name
+            if name.startswith(".") or not name.isprintable() or private_document_path(path / name):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            folder = stat.S_ISDIR(info.st_mode)
+            if not folder and (not stat.S_ISREG(info.st_mode) or Path(name).suffix.lower() not in DOCUMENT_TYPES):
+                continue
+            entries.append(dict(name=name, folder=folder, size=info.st_size, modified=int(info.st_mtime)))
+            if len(entries) > 500:
+                break
+    entries.sort(key=lambda e: (e["folder"], -e["modified"], e["name"].casefold()))
+    return dict(path=str(path), parent=str(path.parent) if path != base else None,
+                entries=entries[:500], truncated=len(entries) > 500)
+
+
+def document(base, body):
+    raw, offset = body.get("path", ""), body.get("offset", 0)
+    require(isinstance(raw, str) and len(raw) <= 4096 and raw.isprintable(), "文件路径无效")
+    require(type(offset) is int and 0 <= offset < DOCUMENT_LIMIT, "读取位置无效")
+    path = HOME / raw[2:] if raw.startswith("~/") else base / raw
+    require(base.is_absolute() and base.is_relative_to(ROOT) and path.is_relative_to(base)
+            and not any(p.startswith(".") or not p.isprintable() for p in path.relative_to(ROOT).parts)
+            and not private_document_path(path), "只能打开当前工作目录及其子目录中的非隐藏文档")
+    if path == base:
+        return document_folder(path, base)
+    with open_directory(path.parent) as parent:
+        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            return document_folder(path, base)
+        require(stat.S_ISREG(info.st_mode) and path.suffix.lower() in DOCUMENT_TYPES,
+                "只支持普通文档，不支持符号链接或此文件格式")
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            require(stat.S_ISREG(info.st_mode), "文件已变化，请刷新", 409)
+            require(info.st_size <= DOCUMENT_LIMIT, "文件超过 32 MiB，暂不支持在网页中打开")
+            revision = f"{info.st_dev}-{info.st_ino}-{info.st_mtime_ns}-{info.st_size}"
+            require(not offset or (offset < info.st_size and body.get("revision") == revision),
+                    "文件已更新，请重新打开", 409)
+            stream.seek(offset)
+            data = stream.read(min(DOCUMENT_CHUNK, info.st_size - offset))
+            require(len(data) == min(DOCUMENT_CHUNK, info.st_size - offset)
+                    and os.fstat(fd).st_mtime_ns == info.st_mtime_ns, "文件已更新，请重新打开", 409)
+    return dict(path=str(path), parent=str(path.parent), size=info.st_size,
+                revision=revision, data=base64.b64encode(data).decode("ascii"))
+
+
+async def read_document(body):
+    session = body.get("session")
+    if session == "aris":
+        async with aris_lock():
+            base = project() if await aris_running() else None
+        require(base, "请先打开研究项目", 409)
+    else:
+        require(isinstance(session, str) and re.fullmatch(r"\$[0-9]{1,12}", session), "请先打开会话")
+        current = await session_by_id(session)
+        base = Path(current["cwd"])
+    return await asyncio.to_thread(document, base, body)
+
+
 def files(path):
-    if not path or path in (HOME, BASE, Path("/")):
+    if not path or path in (HOME, BASE, Path("/")) or private_document_path(path):
         return {}
     result = {}
     with open_directory(path) as root_fd:
@@ -533,11 +619,12 @@ def files(path):
             parent = Path(current)
             dirs[:] = sorted(
                 d for d in dirs if not d.startswith(".") and d.isprintable()
+                and not private_document_path(path / parent / d)
                 and d not in ("node_modules", "__pycache__", "venv") and len(parent.parts) < 4
             )[:24]
             for name in sorted(names):
                 item = parent / name
-                if name.startswith(".") or not name.isprintable() or item.suffix.lower() not in PREVIEW_TYPES:
+                if name.startswith(".") or not name.isprintable() or item.suffix.lower() not in DOCUMENT_TYPES:
                     continue
                 try:
                     if stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
@@ -551,7 +638,7 @@ def files(path):
 
 def preview(path, name):
     item = files(path).get(name)
-    require(item, "文件已变化", 404)
+    require(item and item.suffix.lower() in PREVIEW_TYPES, "文件已变化", 404)
     with open_directory(item.parent) as parent:
         fd = os.open(item.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
@@ -568,7 +655,7 @@ class Base(web.RequestHandler):
         self.set_header("X-Content-Type-Options", "nosniff")
         self.set_header(
             "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; frame-src blob: 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
 
     def prepare(self):
@@ -607,6 +694,7 @@ def require_runtime():
 
 
 def revoke_user(uid):
+    DB.forget_user_devices(uid)
     for token, entry in list(LOGINS.items()):
         if entry[2] == uid:
             revoke(token)
@@ -679,6 +767,13 @@ def throttle(bucket, limit):
 
 
 class Api(Base):
+    def forget_device(self):
+        device = self.get_cookie(DEVICE_COOKIE, "")
+        if device:
+            DB.forget_device(device)
+            self.set_cookie(DEVICE_COOKIE, "", httponly=True, samesite="Strict",
+                            secure=bool(ORIGIN), path="/api/", max_age=0, expires_days=-1)
+
     async def handle(self, route):
         try:
             await self.dispatch(route)
@@ -695,6 +790,16 @@ class Api(Base):
         except (ValueError, UnicodeError):
             raise web.HTTPError(400, reason="无效的请求")
         require(isinstance(body, dict))
+        device_token = self.get_cookie(DEVICE_COOKIE, "")
+        if route == "device" and method == "GET":
+            return self.finish(dict(device=DB.trusted_device(device_token)))
+        if route == "device" and method == "DELETE":
+            require(self.request.headers.get("Origin") and
+                    self.request.headers.get("Content-Type", "").split(";")[0].strip() == "application/json",
+                    "请从登录页操作", 403)
+            async with ACCOUNT_LOCK:
+                self.forget_device()
+            return self.finish(dict(device=None))
         if route in ("register", "login") and method == "POST":
             require(self.request.headers.get("Content-Type", "").split(";")[0].strip() == "application/json")
             username = body.get("username")
@@ -707,12 +812,23 @@ class Api(Base):
                 return self.finish(dict(message="申请已提交，管理员批准后即可登录。"))
             user = DB.find(username)
             uid = user["id"] if user else 0
-            attempts = ATTEMPTS.setdefault(uid, [])
-            throttle(attempts, 8)
+            via_device = body.get("useDevice") is True
+            remember = body.get("remember") is True
             stored = DB.credential(uid) if uid else None
-            require(await verify(password, stored), "用户名或密码错误", 401)
-            attempts.clear()
+            if via_device or remember:
+                require(self.request.headers.get("Origin"), "请从登录页操作", 403)
+            if via_device:
+                require("password" not in body and not remember, "请选择一种登录方式")
+            else:
+                attempts = ATTEMPTS.setdefault(uid, [])
+                throttle(attempts, 8)
+                require(await verify(password, stored), "用户名或密码错误", 401)
+                attempts.clear()
             async with ACCOUNT_LOCK:
+                if via_device:
+                    device = DB.trusted_device(device_token)
+                    require(device and user and device["username"] == user["username"],
+                            "设备信任已失效，请输入密码登录", 401)
                 user = DB.get(uid)
                 require(user and stored == DB.credential(uid), "登录信息已变化，请重试", 401)
                 reason = {"pending": "申请正在等待管理员审核", "disabled": "账号已禁用，请联系管理员",
@@ -722,19 +838,30 @@ class Api(Base):
                     require_runtime()
                     await SPACES.ensure(user)
                 user = DB.touch_login(uid)
+                if via_device or remember:
+                    fresh, expires = DB.remember_device(uid, device_token, renew=not via_device)
+                    self.set_cookie(DEVICE_COOKIE, fresh, httponly=True, samesite="Strict",
+                                    secure=bool(ORIGIN), path="/api/", expires=expires,
+                                    max_age=max(0, expires - int(time.time())))
+                else:
+                    self.forget_device()
                 revoke(token)
                 token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
                 LOGINS[token] = (csrf, time.monotonic() + 12 * 3600, uid)
             self.set_cookie(COOKIE, token, httponly=True, samesite="Strict", secure=bool(ORIGIN), path="/")
-            return self.finish(dict(user=user, csrf=csrf))
+            return self.finish(dict(user=user, csrf=csrf, trusted=via_device or remember))
         require(authorized(token), "请登录", 401)
         uid = LOGINS[token][2]
         if method != "GET":
             require(authorized(token, self.request.headers.get("X-CSRF-Token", "")),
                     "登录状态已变化，请刷新", 403)
         if (method, route) == ("GET", "me"):
-            response = dict(user=DB.get(uid), csrf=LOGINS[token][0])
+            user = DB.get(uid)
+            device = DB.trusted_device(device_token)
+            response = dict(user=user, csrf=LOGINS[token][0], trusted=bool(device and device["username"] == user["username"]))
         elif (method, route) == ("POST", "logout"):
+            if body.get("forget") is not False:
+                self.forget_device()
             revoke(token)
             self.clear_cookie(COOKIE)
             response = {}
@@ -746,6 +873,7 @@ class Api(Base):
                 require(authorized(token), "请重新登录", 401)
                 DB.set_password(uid, pending)
                 revoke_user(uid)
+                self.forget_device()
             self.clear_cookie(COOKIE)
             response = {}
         elif route == "users" or route.startswith("users/"):
@@ -807,6 +935,8 @@ async def workspace_action(method, route, params, body):
             response = {}
         else:
             raise web.HTTPError(405)
+    elif route == "documents" and method == "POST":
+        response = await read_document(body)
     elif route == "aris" and method == "GET":
         async with aris_lock():
             response = await aris_state()
@@ -1143,7 +1273,7 @@ async def serve():
         DB = Accounts(STATE)
         if os.getenv("WB_MULTIUSER") == "1":
             SPACES = Workspaces(KEY, STATE, os.environ["WB_WORKER_ROOT"], DB.workspace_key)
-        static = r"/(|superaris|aris|app\.js|scroll\.js|style\.css|aris(?:-records|-launch|-terminal|-reader)?\.js|aris(?:-records|-start)?\.css|vendor/(?:xterm\.js|addon-fit\.js|xterm\.css))"
+        static = r"/(|superaris|aris|app\.js|device\.js|document-links\.js|(?:themes|documents)\.(?:css|js)|scroll\.js|style\.css|aris(?:-records|-launch|-terminal|-reader)?\.js|aris(?:-records|-start)?\.css|vendor/(?:xterm\.js|addon-fit\.js|xterm\.css))"
         app = web.Application(
             [(static, Static), (r"/api/(.+)", Api), (r"/(terminal|aris-terminal)", Terminal)],
             websocket_max_message_size=512 * 1024,

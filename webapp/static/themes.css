@@ -1,0 +1,112 @@
+/* Each sample uses the same palette as the workspace and the xterm renderers. */
+[data-theme="mint"] {
+  --bg: #0b1016; --side: #111820; --terminal: #090e14; --line: #25323f; --hover: #1c2834;
+  --ink: #edf4f8; --dim: #98a9b9; --mint: #58e3be; --on-mint: #062a24; --focus: #163432;
+  --red: #ff929d; --gold: #f6cb80; --sky: #89bfff; --selection: #275471;
+}
+[data-theme="ocean"] {
+  --bg: #0c1932; --side: #132747; --terminal: #09162c; --line: #294469; --hover: #223e65;
+  --ink: #edf6ff; --dim: #a5bfdf; --mint: #84caff; --on-mint: #062448; --focus: #1d4169;
+  --red: #ffa6a7; --gold: #ffce7e; --sky: #6fe4d2; --selection: #135880;
+}
+[data-theme="dusk"] {
+  --bg: #201b2b; --side: #292337; --terminal: #191623; --line: #433852; --hover: #3d324e;
+  --ink: #f7f0ff; --dim: #c3b6d6; --mint: #d9b0ff; --on-mint: #2d1648; --focus: #493261;
+  --red: #ff9daf; --gold: #ffc698; --sky: #93cdff; --selection: #654577;
+}
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f4f1e9; --side: #fbf9f3; --terminal: #fffdf8; --line: #dcd9ce; --hover: #ece9df;
+  --ink: #252e2b; --dim: #58645f; --mint: #006750; --on-mint: #fff; --focus: #d9ede4;
+  --red: #ad3246; --gold: #8a560d; --sky: #2c5997; --selection: #afe1ce;
+}
+
+/* Theme control */
+#theme-button { flex: none; color: var(--ink); }
+#theme-button svg { color: var(--mint); }
+.sidebar #theme-button { width: 100%; padding: 0 9px; height: 40px; gap: 10px; justify-content: start; }
+.sidebar #theme-button small { margin-left: auto; color: var(--dim); font-size: 12px; }
+.identity #theme-button { padding-inline: 6px; }
+.identity #theme-button small { display: none; }
+#theme-dialog { width: min(456px, calc(100vw - 24px)); padding: 18px 22px; }
+#theme-dialog header { display: flex; align-items: center; justify-content: space-between; margin: 0 0 14px; }
+#theme-dialog h2 { font-size: 18px; }
+#theme-dialog p { margin: 16px 0 0; font-size: 13px; color: var(--dim); }
+.theme-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#theme-dialog [data-theme-choice] {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 0;
+  padding: 4px; border: 1px solid var(--line); background: var(--bg); border-radius: 12px;
+  color: var(--ink); text-align: left;
+}
+#theme-dialog [data-theme-choice]:hover { border-color: var(--dim); }
+#theme-dialog [aria-pressed=true] {
+  border-color: var(--mint); background: var(--focus); color: var(--mint);
+  box-shadow: inset 0 0 0 1px var(--mint);
+}
+#theme-dialog [data-theme-choice]:focus-visible { outline-offset: 2px; }
+.theme-sample {
+  display: grid; grid-template-columns: 24% 1fr; background: var(--terminal); color: var(--ink);
+  font: 13px/1.6 var(--mono); border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+}
+.theme-sample > i { background: var(--side); border-right: 1px solid var(--line); }
+.theme-sample > i::before {
+  content: ""; display: block; height: 4px; border-radius: 3px; background: var(--mint);
+  margin: 14px 18% 0; box-shadow: 0 11px var(--line), 0 22px var(--line);
+}
+.theme-sample > span { padding: 12px; }
+.theme-sample b, .theme-sample em { font-style: normal; color: var(--mint); }
+.theme-sample em { color: var(--sky); }
+.theme-sample span i { display: inline-block; background: var(--mint); width: 6px; height: 12px; vertical-align: -2px; }
+.theme-label { display: flex; align-items: center; padding: 9px 8px 5px; font-weight: 550; }
+.theme-label svg { margin-left: auto; stroke-width: 2.5; visibility: hidden; }
+[aria-pressed=true] .theme-label svg { visibility: visible; }
+@media (max-width: 720px) {
+  .identity #theme-button { padding: 0; width: 32px; height: 32px; }
+  .identity #theme-button span { display: none; }
+}
+@media (max-width: 420px) {
+  #theme-dialog { padding: 12px; }
+  .theme-options { gap: 8px; }
+  .theme-label { font-size: 13px; padding-inline: 4px; }
+  .theme-sample { font-size: 12px; }
+  .theme-sample > span { padding: 10px 4px 10px 6px; }
+}
+
+/* Adapt fixed colors in the original navigation, dialogs and ARIS reader. */
+:root[data-theme] { background: var(--bg); }
+.theme-changing :is(button, a) { transition: none; }
+:root[data-theme] .xterm .xterm-viewport { background-color: var(--terminal); }
+:root[data-theme] .xterm .composition-view { background: var(--terminal); color: var(--ink); }
+:root[data-theme] .primary, :root[data-theme] .mark { background: var(--mint); color: var(--on-mint); }
+:root[data-theme] .primary:enabled:hover, :root[data-theme] a.primary:hover {
+  background: color-mix(in srgb, var(--mint) 92%, var(--ink)); color: var(--on-mint);
+}
+:root[data-theme] :is(.top, .topbar, .toolbar, #side-resize, .pane header, .popup, #notice) { background: var(--side); }
+:root[data-theme] :is(dialog, .popup, #notice, .secondary, .user-actions button, kbd) { border-color: var(--line); }
+:root[data-theme] :is(.brand > span, #connect-label, .user-note, .user-status, .aris-link, #users-button, #session-count, .reading) { color: var(--ink); }
+:root[data-theme] :is(#avatar, .session-item.selected, .segments [aria-pressed=true], .reading th,
+  .user-row[data-status=active] .user-status, .user-actions [data-action=approve], .user-actions [data-action=enable],
+  #records-content .ar-active, #records-content .ar-filter[aria-pressed=true]) { color: var(--mint); background: var(--focus); }
+:root[data-theme] .selected small { color: var(--dim); }
+:root[data-theme] #connection-status:not(.connected) { color: var(--gold); }
+:root[data-theme] :is(#delete-error, #actions #action) { color: var(--red); }
+:root[data-theme] #actions #action { border-color: color-mix(in srgb, var(--red) 42%, var(--line)); }
+:root[data-theme] :is(#delete-button, #actions #action, .remove-workbench):hover {
+  color: var(--red); background: color-mix(in srgb, var(--red) 12%, var(--side));
+}
+:root[data-theme] :is(#preview, #records, #launch [data-mode]) { background: var(--bg); }
+:root[data-theme] #launch [data-mode]:hover { background: var(--hover); border-color: var(--dim); }
+:root[data-theme] #launch [data-mode][aria-pressed=true] { background: var(--focus); border-color: var(--mint); }
+:root[data-theme] #launch [aria-pressed=true] i { box-shadow: inset 0 0 0 3px var(--focus); }
+:root[data-theme] #launch { background: radial-gradient(ellipse at 65% 0, color-mix(in srgb, var(--mint) 8%, transparent), transparent 52%), var(--bg); }
+:root[data-theme] .empty-state { background: radial-gradient(ellipse at center, color-mix(in srgb, var(--mint) 7%, transparent), transparent 53%); }
+:root[data-theme] .empty-art rect { fill: var(--side); stroke: var(--dim); }
+:root[data-theme] .empty-art path { stroke: var(--dim); fill: none; }
+:root[data-theme] .empty-art path[stroke="#58e3be"] { stroke: var(--mint); }
+:root[data-theme=paper] :is(button, a):not(.primary, .danger):hover { color: var(--ink); }
+:root[data-theme=paper] :is(input, select, .field):not(:focus-within) { border-color: var(--line); }
+:root[data-theme=paper] input::placeholder { color: var(--dim); }
+:root[data-theme=paper] :is(.popup, dialog, #notice) { box-shadow: 0 16px 48px #302a1f22; }
+:root[data-theme=paper] dialog::backdrop { background: #1d292d66; }
+:root[data-theme=paper] mark { background: #fbe28e; }
+:root[data-theme=paper] #preview-text mark.current { background: #96e0c0; }

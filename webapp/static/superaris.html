@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/aris.css">
   <link rel="stylesheet" href="/aris-records.css">
+  <link rel="stylesheet" href="/themes.css">
+  <link rel="stylesheet" href="/documents.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/addon-fit.js"></script>
   <script defer src="/scroll.js"></script>
@@ -16,6 +18,10 @@
   <script defer src="/aris-reader.js"></script>
   <script defer src="/aris-launch.js"></script>
   <script defer src="/aris-terminal.js"></script>
+  <script defer src="/device.js"></script>
+  <script defer src="/document-links.js"></script>
+  <script defer src="/documents.js"></script>
+  <script defer src="/themes.js"></script>
   <script defer src="/aris.js"></script>
 </head>
 <body>
@@ -50,6 +56,7 @@
     <span id="head-project" hidden></span>
     <button id="command-button" title="快速查找与操作" aria-label="快速查找与操作" hidden><svg><use href="#i-search"/></svg><span>查找文件或操作</span><kbd>Ctrl ⇧ K</kbd></button>
     <div class="identity"><span id="account" hidden></span>
+      <button id="theme-button" aria-label="切换主题" aria-haspopup="dialog" hidden></button>
       <button id="logout" class="icon" aria-label="退出登录" title="退出登录" hidden><svg><use href="#i-logout"/></svg></button>
     </div>
   </header>
@@ -85,7 +92,7 @@
         <button id="directory" title="复制工作目录"></button>
         <div class="side-heading"><h2 id="role-title">终端</h2></div>
         <div id="roles"></div>
-        <div class="side-heading"><h2>成果文件 <span id="file-count"></span></h2><button id="refresh" class="icon" title="刷新文件" aria-label="刷新文件"><svg><use href="#i-refresh"/></svg></button></div>
+        <div class="side-heading"><h2>成果文件 <span id="file-count"></span></h2><button id="documents-button" class="icon" title="打开项目文档" aria-label="打开项目文档" aria-haspopup="dialog"><svg><use href="#i-folder"/></svg></button><button id="refresh" class="icon" title="刷新文件" aria-label="刷新文件"><svg><use href="#i-refresh"/></svg></button></div>
         <div class="filter"><svg><use href="#i-search"/></svg><input id="file-search" type="search" placeholder="搜索文件" aria-label="搜索文件"></div>
         <div id="files"></div>
         <a href="/" class="back"><svg><use href="#i-back"/></svg>返回 tmux 终端</a>
@@ -118,6 +125,7 @@
           <div id="preview-resize" class="handle" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0" hidden></div>
           <aside id="preview" aria-label="文件预览" hidden>
             <header><svg><use href="#i-files"/></svg><strong id="preview-title"></strong>
+              <button id="preview-full" class="icon" title="放大预览与下载" aria-label="放大预览与下载"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
               <button id="preview-refresh" class="icon" title="重新加载" aria-label="重新加载"><svg><use href="#i-refresh"/></svg></button>
               <button id="close-preview" class="icon" title="关闭预览" aria-label="关闭预览"><svg><use href="#i-close"/></svg></button>
             </header>

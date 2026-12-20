@@ -104,12 +104,12 @@
   window.ArisReader = {
     build(path, text) {
       if (typeof path !== 'string' || typeof text !== 'string' || text.length > maxBytes) return null;
-      const extension = /\.(md|csv|tsv)$/i.exec(path)?.[1].toLowerCase();
+      const extension = /\.(md|markdown|csv|tsv)$/i.exec(path)?.[1].toLowerCase();
       if (!extension || text.includes('\0') || new TextEncoder().encode(text).length > maxBytes) return null;
       const root = element('div');
       root.className = 'reading';
       const source = text.replace(/^\uFEFF/, '');
-      const ok = extension === 'md' ? markdown(root, source)
+      const ok = (extension === 'md' || extension === 'markdown') ? markdown(root, source)
         : delimited(root, source, extension === 'csv' ? ',' : '\t');
       return ok ? root : null;
     }

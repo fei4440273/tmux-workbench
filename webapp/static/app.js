@@ -68,6 +68,7 @@ async function api(path, { method = 'GET', body, quiet = false } = {}) {
   if (!response.ok) {
     if (response.status === 401 && user && user === requestUser) showAuth();
     const error = new Error(data.error || '请求失败');
+    error.status = response.status;
     if (!quiet) toast(error.message, true);
     throw error;
   }
@@ -105,67 +106,89 @@ function passwordIssue(password, confirmation) {
 const rememberName = $('remember-username');
 const rememberPassword = $('remember-password');
 const loginPreferences = 'tmux-login-preferences';
+let device = null;
 let restoredAccount = '';
+let trustedSession = false;
 
-function readLoginPreferences() {
+function savedUsername() {
   try {
-    const prefs = JSON.parse(localStorage.getItem(loginPreferences));
-    if (typeof prefs?.username === 'string' && prefs.username.length <= 32)
-      return {username:prefs.username, rememberPassword:prefs.rememberPassword === true};
+    const name = JSON.parse(localStorage.getItem(loginPreferences))?.username;
+    if (typeof name === 'string' && name.length <= 32) return name;
   } catch {}
-  return {username:'', rememberPassword:false};
+  return '';
 }
-function saveLoginPreferences(username, savePassword) {
+function saveUsername(username) {
   try {
-    if (username) localStorage.setItem(loginPreferences, JSON.stringify({username, rememberPassword:savePassword}));
+    if (username) localStorage.setItem(loginPreferences, JSON.stringify({username}));
     else localStorage.removeItem(loginPreferences);
-  } catch {} // Storage may be blocked by the browser.
+  } catch {} // The device cookie works even if local storage is blocked.
+}
+function matchesDevice() {
+  return !!device && $('username').value.trim().toLowerCase() === device.username;
+}
+function useDevice() {
+  return rememberPassword.checked && matchesDevice();
 }
 function updateLoginOptions() {
-  $('password').autocomplete = rememberPassword.checked ? 'current-password' : 'off';
+  const trusted = useDevice();
+  const input = $('password');
+  if (trusted) {
+    input.value = '';
+    revealPassword(false);
+  }
+  input.readOnly = trusted;
+  input.required = !trusted;
+  input.placeholder = trusted ? '此设备已受信任，点击登录即可' : '输入密码';
+  $('show-password').hidden = trusted;
   $('remember-info').hidden = !rememberPassword.checked;
+  $('remember-info').textContent = trusted
+    ? '有效至 ' + accountDate(device.expires) + '。取消勾选可忘记此设备。'
+    : '信任此浏览器 30 天，下次点击登录即可。请仅在个人设备上勾选。';
 }
 function restoreLoginOptions(name) {
-  const prefs = readLoginPreferences();
-  restoredAccount = prefs.username;
-  const username = name || prefs.username;
+  const saved = savedUsername();
+  const username = name || device?.username || saved;
+  restoredAccount = username;
   $('username').value = username;
-  rememberName.checked = !!username && username === prefs.username;
-  rememberPassword.checked = rememberName.checked && prefs.rememberPassword;
+  rememberPassword.checked = matchesDevice();
+  rememberName.checked = rememberPassword.checked || (!!username && username === saved);
   updateLoginOptions();
 }
-rememberName.addEventListener('change', () => {
-  if (!rememberName.checked) {
-    rememberPassword.checked = false;
-    saveLoginPreferences('', false);
+function lockLogin(busy) {
+  for (const input of $('auth-form').elements) input.disabled = busy;
+}
+async function changeLoginOptions(event) {
+  if (event.target === rememberPassword && rememberPassword.checked) rememberName.checked = true;
+  if (!rememberName.checked) rememberPassword.checked = false;
+  if (matchesDevice() && !rememberPassword.checked) {
+    lockLogin(true);
+    $('auth-error').textContent = '';
+    try {
+      await api('/api/device', { method:'DELETE', body:{}, quiet:true });
+      device = null;
+    } catch {
+      rememberName.checked = rememberPassword.checked = true;
+      $('auth-error').textContent = '未能忘记此设备，请检查网络后重试。';
+    } finally { lockLogin(false); }
   }
+  if (!rememberName.checked) saveUsername('');
   updateLoginOptions();
-});
-rememberPassword.addEventListener('change', () => {
-  if (rememberPassword.checked) rememberName.checked = true;
-  else {
-    const prefs = readLoginPreferences();
-    if (prefs.username) saveLoginPreferences(prefs.username, false);
-  }
-  updateLoginOptions();
-});
+}
+rememberName.addEventListener('change', changeLoginOptions);
+rememberPassword.addEventListener('change', changeLoginOptions);
 $('username').addEventListener('input', () => {
   if (restoredAccount && $('username').value.trim() !== restoredAccount) {
     restoredAccount = '';
     rememberPassword.checked = false;
     $('password').value = '';
     revealPassword(false);
-    updateLoginOptions();
   }
+  if (matchesDevice()) {
+    rememberPassword.checked = rememberName.checked = true;
+    restoredAccount = device.username;
+  }
+  updateLoginOptions();
 });
-async function rememberLogin(username, password, saveName, savePassword) {
-  saveLoginPreferences(saveName ? username : '', savePassword);
-  // Only the browser's password manager may persist the submitted secret.
-  if (!savePassword || !window.PasswordCredential || !navigator.credentials?.store) return;
-  try {
-    await navigator.credentials.store(new PasswordCredential({id:username, password}));
-  } catch {} // The browser may decline the save request. Login still succeeds.
-}
 
 function switchAuth(register, name = '', message = '') {
   $('auth-form').hidden = register;
@@ -182,7 +205,7 @@ function switchAuth(register, name = '', message = '') {
   if (register) field.value = name;
   else restoreLoginOptions(name);
   if (!matchMedia('(pointer: coarse)').matches) {
-    if (!register && field.value) $('password').focus();
+    if (!register && field.value) $(useDevice() ? 'auth-submit' : 'password').focus();
     else field.focus();
   }
 }
@@ -211,29 +234,32 @@ $('show-password').addEventListener('click', () => revealPassword($('password').
 $('auth-form').addEventListener('submit', async event => {
   event.preventDefault();
   if ($('auth-submit').disabled) return;
-  $('auth-submit').disabled = $('auth-switch').disabled = true;
+  lockLogin(true);
   $('auth-result').hidden = true;
   $('auth-error').textContent = '';
+  const username = $('username').value.trim();
+  const viaDevice = useDevice();
+  const body = viaDevice ? {username, useDevice:true}
+    : {username, password:$('password').value, remember:rememberName.checked && rememberPassword.checked};
   try {
-    const body = { username: $('username').value.trim(), password: $('password').value };
-    const saveName = rememberName.checked, savePassword = rememberPassword.checked;
-    rememberName.disabled = rememberPassword.disabled = true;
     const data = await api('/api/login', { method: 'POST', quiet: true, body });
-    void rememberLogin(data.user.username, body.password, saveName, saveName && savePassword);
+    saveUsername(rememberName.checked ? data.user.username : '');
     $('auth-form').reset();
     revealPassword(false);
     await showWorkspace(data);
   } catch (error) {
-    if (user) showAuth();
+    if (user) await showAuth();
+    else if (viaDevice && error.status === 401) {
+      device = null;
+      rememberPassword.checked = false;
+      updateLoginOptions();
+    }
     $('auth-error').textContent = error.message;
-  } finally {
-    rememberName.disabled = rememberPassword.disabled = false;
-    $('auth-submit').disabled = $('auth-switch').disabled = false;
-  }
+  } finally { lockLogin(false); }
 });
 
-function showAuth() {
-  workspaceGeneration++;
+async function showAuth() {
+  const context = ++workspaceGeneration;
   currentTarget = null;
   targets = [];
   polling = null;
@@ -259,15 +285,20 @@ function showAuth() {
   if (terminal) { terminal.dispose(); terminal = null; }
   fitAddon = null;
   user = null;
+  WorkbenchTheme.activate(null);
   csrf = '';
   selected = null;
   sessions = [];
   $('workspace').hidden = true;
-  $('auth-screen').hidden = false;
+  trustedSession = false;
   closePopups();
   syncSidebar(false);
   drawTerrain();
   document.title = 'tmux · 工作台';
+  const result = await api('/api/device', { quiet:true }).catch(() => null);
+  if (context !== workspaceGeneration) return;
+  device = result?.device || null;
+  $('auth-screen').hidden = false;
   switchAuth(false);
 }
 async function showWorkspace(data) {
@@ -278,6 +309,10 @@ async function showWorkspace(data) {
   }
   const context = ++workspaceGeneration;
   user = data.user;
+  WorkbenchTheme.activate(user.id, () => {
+    if (terminal) terminal.options.theme = WorkbenchTheme.terminal();
+  });
+  trustedSession = !!data.trusted;
   csrf = data.csrf;
   terminalFontSize = loadFontSize();
   updateFontControls();
@@ -452,6 +487,13 @@ function updateHeading() {
   document.title = selected.name + ' · tmux 工作台';
 }
 window.WorkbenchKeys.install(() => user && selected ? terminal : null, toast);
+function openDocument(path = '') {
+  if (!selected || !user) return;
+  const session = selected.id;
+  closePopups();
+  WorkbenchDocuments.open(body => api('/api/documents', {method:'POST', quiet:true, body:{...body, session}}), path);
+}
+$('documents-button').onclick = () => openDocument();
 function selectSession(session) {
   if (selected?.key === session.key && socket && [WebSocket.CONNECTING, WebSocket.OPEN].includes(socket.readyState)) return;
   disconnect();
@@ -467,12 +509,14 @@ function selectSession(session) {
     cursorBlink: true, fontSize: terminalFontSize, lineHeight: 1.14,
     fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace',
     scrollback: 100000, allowProposedApi: false, macOptionClickForcesSelection: true,
-    theme: { background: '#090e14', foreground: '#deebf4', cursor: '#58e3be', selectionBackground: '#647b7877', black: '#343f50', green: '#a8e9c0', brightGreen: '#c3f4d3', blue: '#8caef0', brightBlue: '#a5c3ff', red: '#f58b95', yellow: '#e8ca8c' }
+    minimumContrastRatio: 4.5,
+    theme: WorkbenchTheme.terminal()
   });
   fitAddon = new FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open($('terminal'));
   window.WorkbenchScroll.attach(terminal);
+  DocumentLinks.attach(terminal, openDocument);
   terminal.onData(data => send({ type: 'input', data }));
   terminal.onBinary(data => send({ type: 'input', data }));
   terminal.onResize(({ cols, rows }) => { $('terminal-size').textContent = `${cols} × ${rows}`; send({ type: 'resize', cols, rows }); });
@@ -687,7 +731,9 @@ onForm('password-form', async () => {
   showAuth(); toast('密码已修改，请重新登录');
 });
 $('logout').addEventListener('click', async () => {
-  try { await api('/api/logout', { method: 'POST' }); showAuth(); } catch {}
+  const forget = await logoutChoice(trustedSession);
+  if (forget === null) return;
+  try { await api('/api/logout', { method: 'POST', body:{forget} }); showAuth(); } catch {}
 });
 
 // All account data is discarded on logout. Ignore replies that outlive the admin session.
@@ -700,7 +746,7 @@ const accountActions = {
   reject: { name: '拒绝', status: 'rejected', detail: '该用户将无法登录。管理员可以在已拒绝列表中查看这条申请。' },
   disable: { name: '禁用', status: 'disabled', detail: '该用户将退出所有设备，工作区停止，正在运行的任务也会终止。工作文件保留。' },
   enable: { name: '恢复', status: 'active', detail: '该用户可以再次登录并访问原有工作文件。' },
-  logout: { name: '强制退出', detail: '该用户将退出所有设备，工作区中的后台任务会继续运行。' },
+  logout: { name: '强制退出', detail: '该用户将退出所有设备并撤销设备信任，工作区中的后台任务会继续运行。' },
   password: { name: '重置密码', detail: '该用户将退出所有设备。请通过安全方式告知对方新密码，并提醒对方登录后修改。' },
   delete: { name: '删除账号', detail: '账号将被永久删除。已有工作文件将归档，不会分配给之后注册的同名账号。' }
 };
@@ -744,7 +790,7 @@ function renderUsers() {
     if (account.role === 'user') {
       const choices = {
         pending: ['approve', 'reject'],
-        active: [...(account.online ? ['logout'] : []), 'password', 'disable'],
+        active: ['logout', 'password', 'disable'],
         disabled: ['enable', 'delete'],
         rejected: ['delete']
       };

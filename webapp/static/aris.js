@@ -20,6 +20,7 @@ function icon(key) {
   return svg;
 }
 
+let trustedSession = false;
 let csrf = '', uid, running = false, busy = false, native = false, configured = false;
 let active = 'main', view = 'native', termSize = 13, workspacePath = '', epoch = 0;
 let checking = false, fileRequest = 0, filePaths = [], fileView = 0, openFile = '', text = '';
@@ -42,6 +43,7 @@ function notice(message = '') {
 $('notice').querySelector('button').onclick = () => notice();
 for (const b of document.querySelectorAll('.dismiss')) b.onclick = () => b.closest('dialog').close();
 function showLogin() {
+  WorkbenchTheme.activate(null);
   csrf = '';
   running = false;
   epoch++;
@@ -294,7 +296,9 @@ $('action').onclick = () => {
 };
 $('confirm').onclose = () => { if ($('confirm').returnValue === 'stop' && running && csrf) lifecycle('stop'); };
 $('logout').onclick = async () => {
-  try { await api('/api/logout','POST'); showLogin(); }
+  const forget = await logoutChoice(trustedSession);
+  if (forget === null) return;
+  try { await api('/api/logout','POST',{forget}); showLogin(); }
   catch (error) { if (csrf) notice(error.message); }
 };
 
@@ -345,7 +349,15 @@ function closePreview() {
   $('preview-text').replaceChildren();
   for (const btn of $('files').querySelectorAll('button')) btn.setAttribute('aria-pressed','false');
 }
+function openDocument(path = '') {
+  if (!running || !csrf) return;
+  if (compact.matches) sidebar(false);
+  WorkbenchDocuments.open(body => api('/api/documents','POST',{...body, session:'aris'}), path);
+}
+$('documents-button').onclick = () => openDocument();
+$('preview-full').onclick = () => openDocument(openFile);
 async function preview(path) {
+  if (/\.(?:html?|markdown|pdf|png|jpe?g|gif|webp|docx|xlsx|pptx)$/i.test(path)) return openDocument(path);
   const version = ++fileView;
   const y = path === openFile ? $('preview-text').scrollTop : 0;
   if (path !== openFile) {
@@ -587,6 +599,7 @@ function listCommands() {
     ...(native ? terminals : roles).map(role => ['terminal',labels[role],'切换终端',() => jumpTo(role)]),
     ['board','协作进度','查看',() => openView('board')],
     ['chart','角色用量','查看',() => openView('usage')],
+    ['tune','切换主题','外观',() => $('theme-button').click()],
     ['tune','终端设置','字号和滚轮',() => $('settings-button').click()],
     ['side',$('side').hidden ? '展开侧栏' : '收起侧栏','布局',() => $('toggle-side').click()],
     ['copy','复制项目路径','操作',() => copyText(workspacePath)],
@@ -651,7 +664,11 @@ setInterval(() => {
 },20000);
 api('/api/me').then(data => {
   csrf = data.csrf;
+  trustedSession = !!data.trusted;
   uid = data.user.username;
+  WorkbenchTheme.activate(data.user.id, () => {
+    for (const {term} of clients.values()) term.options.theme = WorkbenchTheme.terminal();
+  });
   $('account').textContent = uid;
   for (const id of ['app','account','logout']) $(id).hidden = false;
   fontSize(pref('size',13));

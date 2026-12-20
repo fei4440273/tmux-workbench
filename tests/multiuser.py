@@ -5,6 +5,7 @@ No existing account, home, installation key, Web port or tmux socket is reused.
 """
 
 import hashlib
+import base64
 import json
 import os
 import re
@@ -224,6 +225,21 @@ def exercise(server, env, pidfile, admin_pass, network):
             shell_check(wb, 'test "$(id -u)" != 0 && test ! -e "$HOME/marker" && echo bob > "$HOME/marker"')
             shell_check(wa, 'grep -qx alice "$HOME/marker" && test "$(whoami)" = phl && test ! -e /var/run/docker.sock')
             shell_check(wb, 'test "$(whoami)" = phl && test "$HOME" = /home/phl && test ! -e /home/phl/.owners')
+            for client, sid, name in ((alice, alice_sid, "alice"), (bob, bob_sid, "bob")):
+                listing = client.call("POST", "documents", dict(session=sid))
+                assert listing["path"] == "/home/phl"
+                folder = Path(env["WB_WORKSPACE_ROOT"]) / f"{name}-{users[name]['id']}"
+                payload = name.encode() * 380000
+                (folder / "结果.txt").write_bytes(payload)
+                query = dict(session=sid, path="结果.txt")
+                part = client.call("POST", "documents", query)
+                head = base64.b64decode(part["data"])
+                query.update(offset=len(head), revision=part["revision"])
+                tail = client.call("POST", "documents", query)
+                assert len(head) < len(payload) and head + base64.b64decode(tail["data"]) == payload
+                (folder / "结果.txt").write_text("updated")
+                client.call("POST", "documents", query, (409,))
+            print("Isolated multi-chunk document reads and revision checks passed", flush=True)
             for name in ("alice", "bob"):
                 uid = users[name]["id"]
                 container = network + "-u" + str(uid)
@@ -251,6 +267,8 @@ def exercise(server, env, pidfile, admin_pass, network):
                     shell_check(aris, f"""test "$PWD" = '{project}' && echo {name} > data.md""")
             for user, name in ((alice, "alice"), (bob, "bob")):
                 assert user.call("GET", "aris/file?path=data.md")["text"].strip() == name
+                report = user.call("POST", "documents", dict(session="aris", path="data.md"))
+                assert base64.b64decode(report["data"]).decode().strip() == name
                 assert not user.call("POST", "aris/stop", {})["running"]
                 assert user.call("GET", "aris")["recent"] == [project]
                 assert "shared" in user.sessions()
