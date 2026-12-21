@@ -17,6 +17,14 @@
 #document-path:focus { border-color: var(--mint); outline: none; }
 #documents-dialog .doc-location button[type=submit],#document-source { padding: 0 12px; color: var(--mint); background: var(--hover); }
 #document-view { flex: 1; min-height: 0; overflow: auto; border-block: 1px solid var(--line); background: var(--bg); overscroll-behavior: contain; }
+#document-upload { padding: 0 13px; gap: 6px; }
+#document-upload-panel { display: flex; align-items: center; gap: 8px; padding: 8px 18px; color: var(--mint); background: var(--focus); }
+#document-upload-panel > div { flex: 1; min-width: 0; }
+#document-upload-status { white-space: pre-line; overflow-wrap: anywhere; max-height: 15dvh; overflow: auto; font-size: 13px; }
+#document-upload-panel:has(.error) { background: color-mix(in srgb, var(--red) 8%, var(--side)); color: var(--red); }
+#document-upload-progress { display: block; width: 100%; height: 8px; margin-top: 5px; accent-color: var(--mint); }
+#document-upload-cancel { color: var(--ink); background: var(--side); padding: 0 10px; }
+#document-view.dropping { outline: 2px dashed var(--mint); outline-offset: -4px; background: var(--focus); }
 #document-view > p { text-align: center; margin: 15vh auto; padding: 0 20px; color: var(--dim); }
 #document-view > img { display: block; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
 #document-view:has(> img) { display: flex; }
@@ -25,9 +33,11 @@
 #documents-dialog .doc-entry { width: 100%; display: grid; grid-template-columns: 68px minmax(0,1fr) 116px 80px; align-items: center; gap: 14px; padding: 11px 22px; text-align: left; border-bottom: 1px solid var(--line); border-radius: 0; color: var(--ink); }
 #documents-dialog .doc-entry:hover { background: var(--hover); }
 .doc-entry strong { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.doc-entry span { padding: 4px; background: var(--hover); color: var(--mint); text-align: center; border-radius: 5px; font: 600 11px/1.6 var(--mono); }
+.doc-entry span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px; background: var(--hover); color: var(--mint); text-align: center; border-radius: 5px; font: 600 11px/1.6 var(--mono); }
 .doc-entry .doc-folder { color: var(--sky,#89bfff); }
-.doc-entry small { text-align: right; font: 12px var(--mono); color: var(--dim); }
+.doc-entry > small { text-align: right; font: 12px var(--mono); color: var(--dim); }
+#documents-dialog .doc-entry.unavailable { color: var(--dim); }
+.doc-entry .doc-terminal-only + small { display: none; }
 #document-status { flex: none; font-size: 12px; line-height: 1.55; padding: 10px 18px; color: var(--dim); }
 #document-view .reading { margin: 0 auto; max-width: 830px; padding: clamp(15px,4vw,42px); color: var(--ink); font: 15px/1.85 system-ui,sans-serif; overflow-wrap: anywhere; }
 #document-view .reading:has(table) { padding: 0; max-width: none; }
@@ -40,9 +50,18 @@
 #document-view .reading th { position: sticky; top: 0; background: var(--hover); color: var(--mint); }
 #document-view .reading tr:nth-child(even) { background: var(--side); }
 @media (max-width: 740px) {
-  #session-actions #documents-button span, .doc-entry small:first-of-type { display: none; }
+  #session-actions #documents-button span, .doc-entry > small:first-of-type { display: none; }
   #documents-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .doc-entry .doc-terminal-only:first-of-type { display: inline; }
+  .doc-entry.unavailable > small:last-child { display: none; }
+  #document-upload-panel, #document-status { padding: 7px 12px; }
   #documents-dialog .doc-entry { grid-template-columns: 56px minmax(0,1fr) 66px; padding: 12px; gap: 10px; }
   #documents-dialog .doc-head, #documents-dialog .doc-location { gap: 3px; padding-inline: 6px; }
   #documents-dialog .doc-location button[type=submit],#document-source,#document-download { padding: 0 9px; }
+}
+#document-upload-folder { color: var(--mint); background: var(--hover); padding-inline: 10px; white-space: nowrap; }
+@media (max-width: 425px) {
+  #document-upload-folder, #documents-dialog #document-upload { font-size: 12px; padding-inline: 6px; }
+  #document-upload svg { display: none; }
+  #document-title { font-size: 14px; }
 }

@@ -43,6 +43,7 @@ function notice(message = '') {
 $('notice').querySelector('button').onclick = () => notice();
 for (const b of document.querySelectorAll('.dismiss')) b.onclick = () => b.closest('dialog').close();
 function showLogin() {
+  WB.stop();
   WorkbenchTheme.activate(null);
   csrf = '';
   running = false;
@@ -206,6 +207,7 @@ function syncState(state, force = false) {
   running = state.running;
   native = state.native;
   configured = state.configured;
+  if (changed) ResearchLab.reset();
   workspacePath = state.workspace.path;
   $('desk').hidden = $('head-project').hidden = $('command-button').hidden = !running;
   $('launch').hidden = running;
@@ -340,7 +342,14 @@ async function refreshFiles(force = true) {
   finally { if (request === fileRequest) $('refresh').disabled = false; }
 }
 $('refresh').onclick = () => refreshFiles();
+let pdfURL = '';
+function resetPDF() {
+  if (pdfURL) URL.revokeObjectURL(pdfURL);
+  pdfURL = '';
+  $('preview').classList.remove('pdf-view');
+}
 function closePreview() {
+  resetPDF();
   fileView++;
   openFile = text = '';
   article = null;
@@ -352,12 +361,47 @@ function closePreview() {
 function openDocument(path = '') {
   if (!running || !csrf) return;
   if (compact.matches) sidebar(false);
-  WorkbenchDocuments.open(body => api('/api/documents','POST',{...body, session:'aris'}), path);
+  WorkbenchDocuments.open(body => api('/api/documents','POST',{...body, session:'aris'}),
+    path, {session:'aris', csrf, onUploaded:refreshFiles});
 }
 $('documents-button').onclick = () => openDocument();
 $('preview-full').onclick = () => openDocument(openFile);
+async function showPDF(path, version) {
+  $('preview').classList.add('pdf-view');
+  let offset = 0, revision;
+  const parts = [];
+  do {
+    const info = await api('/api/documents','POST',{session:'aris', path, offset, revision});
+    if (version !== fileView || !csrf) return;
+    if (offset && info.revision !== revision) throw new Error('文件已更新，请刷新。');
+    revision = info.revision;
+    const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(info.data)
+      : Uint8Array.from(atob(info.data), c => c.charCodeAt(0));
+    if (!bytes.length) throw new Error('PDF 文件为空或读取中断');
+    offset += bytes.length;
+    parts.push(bytes);
+    $('preview-path').textContent = $('preview-path').title = info.path;
+    $('preview-stats').textContent = '读取 PDF · ' + Math.round(100 * offset / info.size) + '%';
+    if (offset >= info.size) break;
+  } while (true);
+  const frame = element('iframe');
+  frame.title = basename(path);
+  pdfURL = URL.createObjectURL(new Blob(parts,{type:'application/pdf'}));
+  frame.src = pdfURL + '#toolbar=1&navpanes=0&view=FitH';
+  $('preview-text').replaceChildren(frame);
+  $('preview-stats').textContent = 'PDF · 拖动左侧边界调整宽度，点击放大可下载';
+}
+function openLab(tab = 'runs', path) {
+  if (running) ResearchLab.open(workspacePath, filePaths, tab, path);
+}
+$('lab-open').onclick = () => openLab();
+$('preview-curve').onclick = () => openLab('curves', openFile);
 async function preview(path) {
-  if (/\.(?:html?|markdown|pdf|png|jpe?g|gif|webp|docx|xlsx|pptx)$/i.test(path)) return openDocument(path);
+  const pdf = /\.pdf$/i.test(path);
+  if (pdf && (compact.matches || navigator.pdfViewerEnabled === false)) return openDocument(path);
+  if (/\.(?:html?|markdown|png|jpe?g|gif|webp|docx|xlsx|pptx)$/i.test(path)) return openDocument(path);
+  resetPDF();
+  $('preview-curve').hidden = !/\.(csv|tsv|txt|log)$/i.test(path);
   const version = ++fileView;
   const y = path === openFile ? $('preview-text').scrollTop : 0;
   if (path !== openFile) {
@@ -376,6 +420,7 @@ async function preview(path) {
   $('preview-path').textContent = $('preview-stats').textContent = $('hits').textContent = '';
   text = '';
   try {
+    if (pdf) return await showPDF(path, version);
     const data = await api('/api/aris/file?' + new URLSearchParams({path}));
     if (version !== fileView || !csrf) return;
     text = data.text;
@@ -598,6 +643,9 @@ function listCommands() {
   const items = [
     ...(native ? terminals : roles).map(role => ['terminal',labels[role],'切换终端',() => jumpTo(role)]),
     ['board','协作进度','查看',() => openView('board')],
+    ['lab','实验记录','实验室',() => openLab()],
+    ['chart','训练曲线对比','实验室',() => openLab('curves')],
+    ['files','项目快照','实验室',() => openLab('snapshots')],
     ['chart','角色用量','查看',() => openView('usage')],
     ['tune','切换主题','外观',() => $('theme-button').click()],
     ['tune','终端设置','字号和滚轮',() => $('settings-button').click()],
@@ -664,6 +712,7 @@ setInterval(() => {
 },20000);
 api('/api/me').then(data => {
   csrf = data.csrf;
+  WB.start(data.user);
   trustedSession = !!data.trusted;
   uid = data.user.username;
   WorkbenchTheme.activate(data.user.id, () => {

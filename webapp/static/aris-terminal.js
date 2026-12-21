@@ -59,6 +59,7 @@ function connect(role, retry = 0) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  WB.watch(term, "aris", labels[role], role);
   window.WorkbenchScroll.attach(term);
   DocumentLinks.attach(term, openDocument);
   host.onpointerdown = event => {

@@ -1,0 +1,94 @@
+/* The secondary terminal reuses the workbench palette and xterm controls. */
+#split-mobile, #split-primary .split-bar, #split-resize, #split-secondary { display: none; }
+#split-primary { height: 100%; }
+#split-button[aria-pressed=true] { color: var(--mint); background: var(--focus); }
+#split-button span { display: none; }
+@media (min-width: 1150px) {
+  #session-actions #split-button { width: auto; padding: 0 8px; font-size: 13px; color: var(--ink); }
+  #split-button svg { color: var(--mint); }
+  #split-button span { display: inline; }
+}
+#terminal-panel[data-split] {
+  display: grid; gap: 0; background: var(--bg); padding: 5px;
+  grid-template-columns: minmax(0, var(--split-ratio)) 8px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+#terminal-panel[data-split=rows] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, var(--split-ratio)) 8px minmax(0, 1fr);
+}
+#terminal-panel[data-split] :is(#split-primary,#split-secondary) {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
+  background: var(--terminal); border: 1px solid var(--line); border-radius: 8px;
+}
+#terminal-panel[data-split]:not(.split-focused) #split-primary,
+#terminal-panel[data-split].split-focused #split-secondary { border-color: var(--mint); }
+#terminal-panel[data-split] :is(#terminal,#split-terminal) {
+  flex: 1; min-height: 0; min-width: 0; overscroll-behavior: contain; margin: 6px 0 3px 7px;
+}
+#split-terminal .xterm { height: 100%; }
+#terminal-panel[data-split] .split-bar {
+  display: flex; gap: 5px; align-items: center; flex: none; padding: 0 4px;
+  background: var(--side); border-bottom: 1px solid var(--line); font-size: 13px; height: 36px;
+}
+.split-bar .icon { height: 30px; min-height: 30px; width: 30px; }
+.split-bar svg { width: 16px; height: 16px; }
+#split-primary-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#split-primary small { padding: 0 6px; color: var(--dim); white-space: nowrap; }
+#split-session { height: 28px; padding: 0 4px; font-size: 13px; flex: 1; }
+#split-state { padding: 0; min-height: 26px; width: 22px; }
+#split-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+#split-state:disabled { opacity: 1; }
+#split-state[data-online=true]::before { background: var(--mint); }
+#terminal-panel[data-split] #split-resize {
+  display: grid; place-items: center; cursor: col-resize; touch-action: none;
+  user-select: none; outline-offset: -2px;
+}
+#split-resize::before { content: ''; background: var(--dim); width: 2px; height: 36px; border-radius: 2px; }
+#split-resize:is(:hover,:active,:focus)::before { background: var(--mint); }
+#terminal-panel[data-split=rows] #split-resize { cursor: row-resize; }
+#terminal-panel[data-split=rows] #split-resize::before { width: 36px; height: 2px; }
+#terminal-panel[data-split=rows] #split-switch svg { transform: rotate(90deg); }
+#split-new { margin-top: 8px; }
+#split-dialog p { font-size: 13px; }
+@media (max-width: 560px) {
+  #split-mobile { display: flex; justify-content: start; padding: 0; gap: 8px; margin-top: 8px; width: 100%; }
+  #split-button { display: none; }
+  #terminal-panel[data-split] .split-bar { gap: 2px; }
+  #terminal-panel[data-split] :is(#terminal,#split-terminal) { margin-left: 2px; }
+  #split-state { width: 12px; }
+}
+
+/* Read-only snapshot. Captured terminal content is always rendered as text. */
+#term-history {
+  width: min(960px, calc(100vw - 22px)); height: min(800px, 86dvh); padding: 14px;
+  overflow: hidden; background: var(--side); border-color: var(--line);
+}
+#term-history[open] { display: flex; flex-direction: column; gap: 10px; }
+#term-history header, #term-history .history-controls {
+  display: flex; align-items: center; gap: 7px; margin: 0; flex: none;
+}
+#history-title { flex: none; font-size: 17px; }
+#history-session, #history-query {
+  min-width: 0; flex: 1; color: var(--ink); background: var(--bg); font: inherit;
+  padding: 0 9px; height: 34px; border: 1px solid var(--line); border-radius: 7px;
+}
+#history-session option { background: var(--side); }
+#history-session { max-width: min(50vw, 340px); }
+#history-refresh { margin-left: auto; }
+#term-history .history-controls { color: var(--dim); }
+#term-history .icon { min-height: 30px; height: 30px; width: 30px; }
+#history-hits { font: 12px var(--mono); }
+#history-query:focus, #history-session:focus { border-color: var(--mint); }
+#history-log {
+  padding: 14px; margin: 0; min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain;
+  border-radius: 8px; background: var(--terminal); color: var(--ink); font: 14px/1.6 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+#term-history #history-log mark { background: var(--mint); color: var(--on-mint); }
+#term-history p { margin: 0; font-size: 12px; color: var(--dim); }
+@media (max-width: 560px) {
+  #term-history { padding: 10px; }
+  #term-history .history-controls > svg { display: none; }
+  #history-log { font-size: 12px; padding: 9px; }
+}

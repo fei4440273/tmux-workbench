@@ -14,11 +14,53 @@
   --ink: #f7f0ff; --dim: #c3b6d6; --mint: #d9b0ff; --on-mint: #2d1648; --focus: #493261;
   --red: #ff9daf; --gold: #ffc698; --sky: #93cdff; --selection: #654577;
 }
+[data-theme="forest"] {
+  --bg: #0f1c15; --side: #18291e; --terminal: #0b160f; --line: #324b39; --hover: #263d2d;
+  --ink: #edf6de; --dim: #afc8ab; --mint: #b6e582; --on-mint: #192d12; --focus: #304727;
+  --red: #ffab99; --gold: #fbd182; --sky: #7edbd1; --selection: #3a6135;
+}
+[data-theme="amber"] {
+  --bg: #201813; --side: #2d2119; --terminal: #17100c; --line: #513b2b; --hover: #402f23;
+  --ink: #ffefda; --dim: #d4bda4; --mint: #ffc162; --on-mint: #321d05; --focus: #533714;
+  --red: #ff9889; --gold: #ffdb82; --sky: #88d5e7; --selection: #694326;
+}
+[data-theme="graphite"] {
+  --bg: #080808; --side: #141414; --terminal: #000000; --line: #363636; --hover: #262626;
+  --ink: #fafafa; --dim: #b9b9bd; --mint: #e2e6ee; --on-mint: #151619; --focus: #34363b;
+  --red: #ff969d; --gold: #edcf85; --sky: #aecbff; --selection: #464e5f;
+}
+
+:root[data-theme-mode=light] { color-scheme: light; }
 [data-theme="paper"] {
-  color-scheme: light;
   --bg: #f4f1e9; --side: #fbf9f3; --terminal: #fffdf8; --line: #dcd9ce; --hover: #ece9df;
   --ink: #252e2b; --dim: #58645f; --mint: #006750; --on-mint: #fff; --focus: #d9ede4;
   --red: #ad3246; --gold: #8a560d; --sky: #2c5997; --selection: #afe1ce;
+}
+
+[data-theme="glacier"] {
+  --bg: #edf4fc; --side: #f7fbff; --terminal: #fcfdff; --line: #cbdcee; --hover: #dfeaf8;
+  --ink: #162e4e; --dim: #465e78; --mint: #1457aa; --on-mint: #fff; --focus: #d6e9ff;
+  --red: #ad2c41; --gold: #885006; --sky: #006c83; --selection: #b4d6ff;
+}
+[data-theme="rose"] {
+  --bg: #fceef1; --side: #fff6f8; --terminal: #fffbfc; --line: #ebced7; --hover: #f7dfe6;
+  --ink: #472632; --dim: #79515e; --mint: #a02157; --on-mint: #fff; --focus: #fad7e4;
+  --red: #b42b34; --gold: #895008; --sky: #534aaa; --selection: #ffc2db;
+}
+[data-theme="sage"] {
+  --bg: #e8f2eb; --side: #f4faf5; --terminal: #f8fff9; --line: #c4dacb; --hover: #d6e9dc;
+  --ink: #1e392e; --dim: #425f52; --mint: #1e653a; --on-mint: #fff; --focus: #cae9d1;
+  --red: #af3037; --gold: #855200; --sky: #11668c; --selection: #b6dfbe;
+}
+[data-theme="lilac"] {
+  --bg: #f1eefb; --side: #faf8ff; --terminal: #fefcff; --line: #dcd3ef; --hover: #e9e2f6;
+  --ink: #362850; --dim: #62537c; --mint: #6936ae; --on-mint: #fff; --focus: #e6d9fb;
+  --red: #ac244d; --gold: #875108; --sky: #246196; --selection: #d2bdf9;
+}
+[data-theme="apricot"] {
+  --bg: #fff0dc; --side: #fff7ed; --terminal: #fffaf3; --line: #ebd1b8; --hover: #f9e3cb;
+  --ink: #422b1d; --dim: #72543d; --mint: #a1390d; --on-mint: #fff; --focus: #ffddbd;
+  --red: #a62039; --gold: #865000; --sky: #195d87; --selection: #ffcc9c;
 }
 
 /* Theme control */
@@ -28,11 +70,17 @@
 .sidebar #theme-button small { margin-left: auto; color: var(--dim); font-size: 12px; }
 .identity #theme-button { padding-inline: 6px; }
 .identity #theme-button small { display: none; }
-#theme-dialog { width: min(456px, calc(100vw - 24px)); padding: 18px 22px; }
-#theme-dialog header { display: flex; align-items: center; justify-content: space-between; margin: 0 0 14px; }
+#theme-dialog { width: min(614px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 14px 20px; overflow: hidden; }
+#theme-dialog[open] { display: flex; flex-direction: column; }
+#theme-dialog .theme-list { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 4px; margin: 0 -4px; scrollbar-width: thin; }
+#theme-dialog section + section { margin-top: 16px; }
+#theme-dialog h3 { display: flex; gap: 6px; align-items: center; margin: 0 0 9px; font-size: 13px; font-weight: 550; color: var(--dim); }
+#theme-dialog h3 svg { width: 16px; height: 16px; }
+#theme-dialog h3::after { content: ""; flex: 1; height: 1px; background: var(--line); margin-left: 5px; }
+#theme-dialog header { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; }
 #theme-dialog h2 { font-size: 18px; }
-#theme-dialog p { margin: 16px 0 0; font-size: 13px; color: var(--dim); }
-.theme-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#theme-dialog p { margin: 10px 0 0; font-size: 12px; color: var(--dim); }
+.theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 #theme-dialog [data-theme-choice] {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 0;
   padding: 4px; border: 1px solid var(--line); background: var(--bg); border-radius: 12px;
@@ -51,25 +99,28 @@
 .theme-sample > i { background: var(--side); border-right: 1px solid var(--line); }
 .theme-sample > i::before {
   content: ""; display: block; height: 4px; border-radius: 3px; background: var(--mint);
-  margin: 14px 18% 0; box-shadow: 0 11px var(--line), 0 22px var(--line);
+  margin: 12px 18% 0; box-shadow: 0 9px var(--line), 0 18px var(--line);
 }
-.theme-sample > span { padding: 12px; }
-.theme-sample b, .theme-sample em { font-style: normal; color: var(--mint); }
-.theme-sample em { color: var(--sky); }
+.theme-sample > span { padding: 6px 10px 9px; }
+.theme-sample b { font-style: normal; color: var(--mint); }
+.theme-sample em {
+  display: block; height: 4px; width: 88%; margin-top: 6px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--sky) 25%, transparent 25% 30%, var(--gold) 30% 70%, transparent 70% 75%, var(--red) 75%);
+}
 .theme-sample span i { display: inline-block; background: var(--mint); width: 6px; height: 12px; vertical-align: -2px; }
-.theme-label { display: flex; align-items: center; padding: 9px 8px 5px; font-weight: 550; }
+.theme-label { display: flex; align-items: center; padding: 6px 7px 3px; font-weight: 550; }
 .theme-label svg { margin-left: auto; stroke-width: 2.5; visibility: hidden; }
 [aria-pressed=true] .theme-label svg { visibility: visible; }
 @media (max-width: 720px) {
   .identity #theme-button { padding: 0; width: 32px; height: 32px; }
   .identity #theme-button span { display: none; }
 }
-@media (max-width: 420px) {
+@media (max-width: 510px) {
+  .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   #theme-dialog { padding: 12px; }
-  .theme-options { gap: 8px; }
   .theme-label { font-size: 13px; padding-inline: 4px; }
   .theme-sample { font-size: 12px; }
-  .theme-sample > span { padding: 10px 4px 10px 6px; }
+  .theme-sample > span { padding: 6px 4px 8px 7px; }
 }
 
 /* Adapt fixed colors in the original navigation, dialogs and ARIS reader. */
@@ -87,6 +138,7 @@
 :root[data-theme] :is(#avatar, .session-item.selected, .segments [aria-pressed=true], .reading th,
   .user-row[data-status=active] .user-status, .user-actions [data-action=approve], .user-actions [data-action=enable],
   #records-content .ar-active, #records-content .ar-filter[aria-pressed=true]) { color: var(--mint); background: var(--focus); }
+#theme-dialog .theme-options button[aria-pressed=true]:hover { color: var(--mint); }
 :root[data-theme] .selected small { color: var(--dim); }
 :root[data-theme] #connection-status:not(.connected) { color: var(--gold); }
 :root[data-theme] :is(#delete-error, #actions #action) { color: var(--red); }
@@ -103,10 +155,10 @@
 :root[data-theme] .empty-art rect { fill: var(--side); stroke: var(--dim); }
 :root[data-theme] .empty-art path { stroke: var(--dim); fill: none; }
 :root[data-theme] .empty-art path[stroke="#58e3be"] { stroke: var(--mint); }
-:root[data-theme=paper] :is(button, a):not(.primary, .danger):hover { color: var(--ink); }
-:root[data-theme=paper] :is(input, select, .field):not(:focus-within) { border-color: var(--line); }
-:root[data-theme=paper] input::placeholder { color: var(--dim); }
-:root[data-theme=paper] :is(.popup, dialog, #notice) { box-shadow: 0 16px 48px #302a1f22; }
-:root[data-theme=paper] dialog::backdrop { background: #1d292d66; }
-:root[data-theme=paper] mark { background: #fbe28e; }
-:root[data-theme=paper] #preview-text mark.current { background: #96e0c0; }
+:root[data-theme-mode=light] :is(button, a):not(.primary, .danger):hover { color: var(--ink); }
+:root[data-theme-mode=light] :is(input, select, .field):not(:focus-within) { border-color: var(--line); }
+:root[data-theme-mode=light] input::placeholder { color: var(--dim); }
+:root[data-theme-mode=light] :is(.popup, dialog, #notice) { box-shadow: 0 16px 48px #302a1f22; }
+:root[data-theme-mode=light] dialog::backdrop { background: #1d292d66; }
+:root[data-theme-mode=light] mark { background: #fbe28e; }
+:root[data-theme-mode=light] #preview-text mark.current { background: #96e0c0; }

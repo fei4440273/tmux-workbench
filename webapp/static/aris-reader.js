@@ -55,6 +55,17 @@
     }
     if (fence) return false;
     paragraph();
+    if (window.renderMathInElement && /(?:\$|\\[[(])/.test(text)) {
+      // Use native MathML so math follows the reading theme and needs no external fonts.
+      window.renderMathInElement(root, {
+        output:'mathml', trust:false, strict:'ignore', maxSize:20, maxExpand:300,
+        delimiters:[
+          {left:'$$', right:'$$', display:true}, {left:'\\[', right:'\\]', display:true},
+          {left:'\\(', right:'\\)', display:false}, {left:'$', right:'$', display:false}
+        ],
+        errorCallback() {} // Keep invalid markup in its original text form.
+      });
+    }
     return root.hasChildNodes();
   }
 

@@ -531,13 +531,17 @@ DOCUMENT_CHUNK = 1024 * 1024
 DOCUMENT_LIMIT = 32 * DOCUMENT_CHUNK
 
 
+# The separate upload worker must use the same exclusions as the gateway.
+PRIVATE_AREAS = [STATE, BASE]
+if os.getenv("WB_MULTIUSER") == "1":
+    runtime_path = Path(os.environ["WB_WORKER_ROOT"]).resolve()
+    PRIVATE_AREAS.extend((Path(os.getenv("WB_WORKSPACE_ROOT", STATE / "workspaces")).resolve(), runtime_path))
+    if runtime_path.parent.name == "access":
+        PRIVATE_AREAS.append(runtime_path.parent)
+
+
 def private_document_path(path):
-    areas = [STATE, BASE]
-    if SPACES:
-        areas.extend((SPACES.root, SPACES.runtime))
-        if SPACES.runtime.parent.name == "access":
-            areas.append(SPACES.runtime.parent)
-    return any(path.is_relative_to(area) for area in areas)
+    return any(path.is_relative_to(area) for area in PRIVATE_AREAS)
 
 
 def document_folder(path, base):
@@ -552,9 +556,11 @@ def document_folder(path, base):
             except OSError:
                 continue
             folder = stat.S_ISDIR(info.st_mode)
-            if not folder and (not stat.S_ISREG(info.st_mode) or Path(name).suffix.lower() not in DOCUMENT_TYPES):
+            if not folder and not stat.S_ISREG(info.st_mode):
                 continue
-            entries.append(dict(name=name, folder=folder, size=info.st_size, modified=int(info.st_mtime)))
+            previewable = Path(name).suffix.lower() in DOCUMENT_TYPES and info.st_size <= DOCUMENT_LIMIT
+            entries.append(dict(name=name, folder=folder, size=info.st_size, modified=int(info.st_mtime),
+                                previewable=previewable))
             if len(entries) > 500:
                 break
     entries.sort(key=lambda e: (e["folder"], -e["modified"], e["name"].casefold()))
@@ -562,14 +568,18 @@ def document_folder(path, base):
                 entries=entries[:500], truncated=len(entries) > 500)
 
 
+def check_document_path(base, path):
+    require(base.is_absolute() and base.is_relative_to(ROOT) and path.is_relative_to(base)
+            and not any(p.startswith(".") or not p.isprintable() for p in path.relative_to(ROOT).parts)
+            and not private_document_path(path), "只能打开当前工作目录及其子目录中的非隐藏文件")
+
+
 def document(base, body):
     raw, offset = body.get("path", ""), body.get("offset", 0)
     require(isinstance(raw, str) and len(raw) <= 4096 and raw.isprintable(), "文件路径无效")
     require(type(offset) is int and 0 <= offset < DOCUMENT_LIMIT, "读取位置无效")
     path = HOME / raw[2:] if raw.startswith("~/") else base / raw
-    require(base.is_absolute() and base.is_relative_to(ROOT) and path.is_relative_to(base)
-            and not any(p.startswith(".") or not p.isprintable() for p in path.relative_to(ROOT).parts)
-            and not private_document_path(path), "只能打开当前工作目录及其子目录中的非隐藏文档")
+    check_document_path(base, path)
     if path == base:
         return document_folder(path, base)
     with open_directory(path.parent) as parent:
@@ -594,7 +604,7 @@ def document(base, body):
                 revision=revision, data=base64.b64encode(data).decode("ascii"))
 
 
-async def read_document(body):
+async def document_base(body):
     session = body.get("session")
     if session == "aris":
         async with aris_lock():
@@ -604,7 +614,11 @@ async def read_document(body):
         require(isinstance(session, str) and re.fullmatch(r"\$[0-9]{1,12}", session), "请先打开会话")
         current = await session_by_id(session)
         base = Path(current["cwd"])
-    return await asyncio.to_thread(document, base, body)
+    return base
+
+
+async def read_document(body):
+    return await asyncio.to_thread(document, await document_base(body), body)
 
 
 def files(path):
@@ -878,6 +892,11 @@ class Api(Base):
             response = {}
         elif route == "users" or route.startswith("users/"):
             response = await manage_user(method, route, body, token)
+        elif (method, route) == ("GET", "resources"):
+            import monitor
+            accounts = DB.list_users()
+            response = await monitor.snapshot(uid, accounts, SPACES, ROOT, TMUX, ARIS, ENV)
+            require(authorized(token), "请重新登录", 401)
         elif (method, route) == ("GET", "targets"):
             response = dict(targets=[TARGET if uid == 1 else dict(id="local", label="phl@workspace · " + DB.get(uid)["username"])])
         else:
@@ -891,7 +910,7 @@ class Api(Base):
                 require(authorized(token), "请重新登录", 401)
                 if "error" in reply:
                     status = reply.get("status")
-                    raise web.HTTPError(status if status in (400, 404, 405, 409, 504) else 400,
+                    raise web.HTTPError(status if status in (400, 403, 404, 405, 409, 413, 504) else 400,
                                         reason=str(reply["error"])[:240])
                 response = reply.get("result")
                 require(isinstance(response, dict), "工作区返回格式无效", 502)
@@ -935,6 +954,29 @@ async def workspace_action(method, route, params, body):
             response = {}
         else:
             raise web.HTTPError(405)
+    elif route == "files" and method == "POST":
+        import file_ops
+        response = await asyncio.to_thread(file_ops.action, await document_base(body), body,
+                                           open_directory, check_document_path)
+    elif route == "lab" and method == "POST":
+        import research_lab
+        response = await asyncio.to_thread(research_lab.action, await document_base({"session": "aris"}), body,
+                                           open_directory, check_document_path)
+    elif route == "history" and method == "POST":
+        sid = body.get("session")
+        if sid == "aris":
+            role = body.get("role")
+            require(role in (*SHELL_ROLES, "superaris"), "请选择终端")
+            mux, pane = ARIS, "=" + role + ":"
+        else:
+            require(isinstance(sid, str) and re.fullmatch(r"\$[0-9]{1,12}", sid), "请选择会话")
+            await session_by_id(sid)
+            mux, pane = TMUX, sid + ":"
+        raw = await command(*mux, "capture-pane", "-p", "-J", "-S", "-10000", "-t", pane, check=False)
+        require(raw is not None, "当前终端无法读取历史", 409)
+        # Keep both the gateway reply and the JSON-escaped worker RPC bounded.
+        cut = len(raw) > 270000 or raw.count("\n") >= 10000
+        response = dict(text=raw[-270000:], truncated=cut)
     elif route == "documents" and method == "POST":
         response = await read_document(body)
     elif route == "aris" and method == "GET":
@@ -984,7 +1026,7 @@ async def rpc():
     """Run a single API operation entirely inside the user's mount namespace."""
     try:
         args = json.load(sys.stdin)
-        print(json.dumps(dict(result=await workspace_action(**args))))
+        print(json.dumps(dict(result=await workspace_action(**args)), ensure_ascii=False))
     except web.HTTPError as exc:
         print(json.dumps(dict(error=exc.reason or "操作失败", status=exc.status_code)))
 
@@ -1052,6 +1094,249 @@ async def attach(kind, target, cols=120, rows=36):
 def resize_fd(fd, cols, rows):
     size = struct.pack("HHHH", min(250, max(2, rows)), min(500, max(2, cols)), 0, 0)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
+
+
+UPLOAD_LIMIT = 2 * 1024**3
+UPLOAD_CHUNK = 256 * 1024
+
+
+def upload_info(body):
+    session, path, name, size = (body.get(k) for k in ("session", "path", "name", "size"))
+    require(isinstance(session, str) and re.fullmatch(r"aris|\$[0-9]{1,12}", session), "请先打开会话")
+    require(isinstance(path, str) and path.isprintable() and len(path) <= 4096 and Path(path).is_absolute(),
+            "请先打开目标目录")
+    require(isinstance(name, str) and name and name.isprintable() and name == name.strip() and not name.startswith(".")
+            and "/" not in name and "\\" not in name and len(name.encode()) <= 255,
+            "请使用普通文件名，不含斜杠、首尾空格或开头的点")
+    require(type(size) is int and 0 <= size <= UPLOAD_LIMIT, "单个文件不能超过 2 GiB")
+    relative = body.get("relative", "")
+    require(isinstance(relative, str) and len(relative) <= 3072 and not relative.startswith("/")
+            and len(Path(relative).parts) <= 40 and all(
+                p.isprintable() and not p.startswith(".") and "\\" not in p and len(p.encode()) <= 255
+                for p in Path(relative).parts), "文件夹路径无效，不能包含隐藏目录或上级目录")
+    resume = body.get("resume", "")
+    require(isinstance(resume, str) and (not resume or re.fullmatch(r"[a-f0-9]{32}", resume)), "续传标识无效")
+    return dict(session=session, path=path, name=name, size=size, relative=relative, resume=resume)
+
+
+def upload_reply(**reply):
+    print(json.dumps(reply), flush=True)
+
+
+def prepare_upload(base, meta):
+    path = Path(meta["path"])
+    check_document_path(base, path)
+    for part in Path(meta["relative"]).parts:
+        child = path / part
+        check_document_path(base, child)
+        with open_directory(path) as parent:
+            try:
+                os.mkdir(part, 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+        path = child
+    check_document_path(base, path / meta["name"])
+    return path
+
+
+def clean_parts(parent):
+    # Only touch abandoned, unlocked partials from this uploader.
+    with os.scandir(parent) as files:
+        for entry in files:
+            if not re.fullmatch(r"\.wb-resume-[a-f0-9]{64}", entry.name):
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_mtime >= time.time()-86400:
+                    continue
+                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    info = os.fstat(fd)
+                    if stat.S_ISREG(info.st_mode) and info.st_mtime < time.time()-86400:
+                        os.unlink(entry.name, dir_fd=parent)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
+
+
+async def upload_worker():
+    """A private pipe carries one file in the same namespace as its tmux session."""
+    pipe = sys.stdin.buffer
+    try:
+        meta = upload_info(json.loads(pipe.readline(65536)))
+        name, size = meta["name"], meta["size"]
+        base = await document_base(meta)
+        path = prepare_upload(base, meta)
+        with open_directory(path) as parent:
+            try:
+                os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise web.HTTPError(409, reason="同名文件或目录已存在，请改名后上传")
+            resume = meta["resume"]
+            if resume:
+                clean_parts(parent)
+                temp = ".wb-resume-" + hashlib.sha256(json.dumps([resume, name, size]).encode()).hexdigest()
+            else:
+                temp = ".wb-upload-" + secrets.token_hex(16)
+            flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(temp, flags if resume else flags | os.O_EXCL, 0o600, dir_fd=parent)
+            keep = False
+            owned = False
+            try:
+                with os.fdopen(fd, "r+b") as stream:
+                    info = os.fstat(fd)
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= size,
+                            "续传记录异常")
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise web.HTTPError(409, reason="文件正在上传，请稍后重试")
+                    owned = True
+                    hashes = []
+                    while block := stream.read(8 * 1024**2):
+                        hashes.append(hashlib.sha256(block).hexdigest())
+                    received = stream.tell()
+                    while True:
+                        upload_reply(received=received, **({"hashes":hashes} if hashes else {}))
+                        hashes = []
+                        header = pipe.read(4)
+                        if len(header) != 4:
+                            keep = bool(resume and received)
+                            return
+                        length, = struct.unpack("!I", header)
+                        if length == 0xffffffff:
+                            return
+                        if length == 0:
+                            break
+                        require(length <= UPLOAD_CHUNK and received + length <= size, "文件大小不匹配")
+                        data = pipe.read(length)
+                        if len(data) != length:
+                            keep = bool(resume and received)
+                            return
+                        stream.write(data)
+                        received += length
+                    require(received == size, "文件未传输完整")
+                    stream.flush()
+                    os.fsync(fd)
+                    # Recheck the binding and directory identity before publishing.
+                    check_document_path(await document_base(meta), path / name)
+                    with open_directory(path) as current:
+                        require(os.path.samestat(os.fstat(current), os.fstat(parent))
+                                and os.path.samestat(os.fstat(fd), os.stat(temp, dir_fd=parent, follow_symlinks=False)),
+                                "目录或文件已变化，请重新上传")
+                        try:
+                            os.link(temp, name, src_dir_fd=parent, dst_dir_fd=current, follow_symlinks=False)
+                        except FileExistsError:
+                            raise web.HTTPError(409, reason="同名文件或目录已存在，请改名后上传")
+            finally:
+                try:
+                    if owned and not keep:
+                        os.unlink(temp, dir_fd=parent)
+                except FileNotFoundError:
+                    pass
+        upload_reply(done=True, name=name, size=size)
+    except web.HTTPError as exc:
+        upload_reply(error=exc.reason or "无法上传，请检查目录和可用空间")
+    except (OSError, ValueError):
+        upload_reply(error="无法上传，请检查目录和可用空间")
+
+
+class Upload(WebSocketHandler):
+    """Authenticate before opening a writer. Only one bounded chunk is forwarded at a time."""
+    token = proc = timer = None
+
+    def check_origin(self, origin):
+        return allowed(self.request)
+
+    def open(self):
+        self.token = self.get_cookie(COOKIE, "")
+        if not (allowed(self.request) and self.request.headers.get("Origin") and authorized(self.token)):
+            return self.close(4001)
+        self.uid = LOGINS[self.token][2]
+        if sum(isinstance(c, Upload) and c.uid == self.uid for c in CLIENTS) >= 4:
+            return self.close(4008)
+        CLIENTS.add(self)
+        self.timer = asyncio.get_running_loop().call_later(15, self.close, 4008)
+
+    async def start(self, message):
+        require(isinstance(message, str) and len(message) <= 16384, "上传信息无效")
+        body = json.loads(message)
+        require(isinstance(body, dict) and isinstance(body.get("csrf"), str)
+                and authorized(self.token, body["csrf"]), "登录状态已变化，请刷新", 403)
+        meta = upload_info(body)
+        if self.uid == 1:
+            args = [sys.executable, "-I", "-B", str(WEB / "server.py"), "upload"]
+        else:
+            require_runtime()
+            args = SPACES.execute(self.uid, "upload")
+        self.proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        if not self.ws_connection or not authorized(self.token):
+            self.stop_worker()
+            return
+        self.proc.stdin.write(json.dumps(meta).encode() + b"\n")
+
+    async def on_message(self, message):
+        if not authorized(self.token):
+            return self.close(4001)
+        self.timer.cancel()
+        try:
+            async with asyncio.timeout(90):
+                if self.proc is None:
+                    await self.start(message)
+                    if self.proc is None:
+                        return
+                elif message == "cancel":
+                    self.proc.stdin.write(struct.pack("!I", 0xffffffff))
+                    await self.proc.stdin.drain()
+                    return self.close(1000)
+                elif message == "finish":
+                    self.proc.stdin.write(struct.pack("!I", 0))
+                else:
+                    require(isinstance(message, bytes) and 0 < len(message) <= UPLOAD_CHUNK, "上传分块无效")
+                    self.proc.stdin.write(struct.pack("!I", len(message)) + message)
+                proc = self.proc
+                await proc.stdin.drain()
+                reply = json.loads(await proc.stdout.readline())
+                require(isinstance(reply, dict), "上传响应无效")
+        except web.HTTPError as exc:
+            reply = dict(error=exc.reason or "上传失败")
+        except (ValueError, OSError, TimeoutError):
+            reply = dict(error="上传中断，请检查工作目录及可用空间")
+        if not self.ws_connection or not authorized(self.token):
+            return self.close(4001)
+        try:
+            await self.write_message(reply)
+        except WebSocketClosedError:
+            return
+        if "error" in reply or reply.get("done"):
+            self.close()
+        else:
+            self.timer = asyncio.get_running_loop().call_later(90, self.close, 4008)
+
+    @staticmethod
+    async def wait_worker(proc):
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except TimeoutError:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+
+    def stop_worker(self):
+        if self.proc:
+            self.proc.stdin.close()
+            asyncio.create_task(self.wait_worker(self.proc))
+            self.proc = None
+
+    def on_close(self):
+        CLIENTS.discard(self)
+        if self.timer:
+            self.timer.cancel()
+        self.stop_worker()
 
 
 class Terminal(WebSocketHandler):
@@ -1273,9 +1558,9 @@ async def serve():
         DB = Accounts(STATE)
         if os.getenv("WB_MULTIUSER") == "1":
             SPACES = Workspaces(KEY, STATE, os.environ["WB_WORKER_ROOT"], DB.workspace_key)
-        static = r"/(|superaris|aris|app\.js|device\.js|document-links\.js|(?:themes|documents)\.(?:css|js)|scroll\.js|style\.css|aris(?:-records|-launch|-terminal|-reader)?\.js|aris(?:-records|-start)?\.css|vendor/(?:xterm\.js|addon-fit\.js|xterm\.css))"
+        static = r"/(|superaris|aris|app\.js|device\.js|upload\.js|document-links\.js|(?:themes|documents|files|panes|lab|suite|tasks)\.(?:css|js)|scroll\.js|style\.css|aris(?:-records|-launch|-terminal|-reader)?\.js|aris(?:-records|-start)?\.css|vendor/(?:katex\.js|xterm\.js|addon-fit\.js|xterm\.css))"
         app = web.Application(
-            [(static, Static), (r"/api/(.+)", Api), (r"/(terminal|aris-terminal)", Terminal)],
+            [(static, Static), (r"/api/(.+)", Api), (r"/upload", Upload), (r"/(terminal|aris-terminal)", Terminal)],
             websocket_max_message_size=512 * 1024,
             websocket_ping_interval=25,
             websocket_ping_timeout=20,
@@ -1303,6 +1588,9 @@ async def serve():
 
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else "start"
+    if action == "upload":
+        asyncio.run(upload_worker())
+        return
     if action in ("ready", "rpc", "attach"):
         if os.environ.get("WB_WORKER") != "1":
             sys.exit(1)

@@ -11,15 +11,26 @@
   <link rel="stylesheet" href="/aris-records.css">
   <link rel="stylesheet" href="/themes.css">
   <link rel="stylesheet" href="/documents.css">
+  <link rel="stylesheet" href="/suite.css">
+  <link rel="stylesheet" href="/files.css">
+  <link rel="stylesheet" href="/panes.css">
+  <link rel="stylesheet" href="/lab.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/addon-fit.js"></script>
   <script defer src="/scroll.js"></script>
   <script defer src="/aris-records.js"></script>
+  <script defer src="/vendor/katex.js"></script>
   <script defer src="/aris-reader.js"></script>
   <script defer src="/aris-launch.js"></script>
   <script defer src="/aris-terminal.js"></script>
   <script defer src="/device.js"></script>
   <script defer src="/document-links.js"></script>
+  <script src="/upload.js" defer></script>
+  <script defer src="/tasks.js"></script>
+  <script defer src="/suite.js"></script>
+  <script defer src="/files.js"></script>
+  <script defer src="/panes.js"></script>
+  <script defer src="/lab.js"></script>
   <script defer src="/documents.js"></script>
   <script defer src="/themes.js"></script>
   <script defer src="/aris.js"></script>
@@ -107,6 +118,7 @@
             <button data-view="board"><svg><use href="#i-board"/></svg>协作进度</button>
             <button data-view="usage"><svg><use href="#i-chart"/></svg>角色用量</button>
           </nav>
+          <button id="lab-open" aria-label="实验室" title="实验记录、训练曲线与项目快照" aria-haspopup="dialog"><svg><use href="#i-lab"/></svg><span>实验室</span></button>
           <button id="settings-button" class="icon" title="终端设置" aria-label="终端设置"><svg><use href="#i-tune"/></svg></button>
           <div id="actions"></div>
         </header>
@@ -125,6 +137,7 @@
           <div id="preview-resize" class="handle" role="separator" aria-label="调整预览宽度" aria-orientation="vertical" tabindex="0" hidden></div>
           <aside id="preview" aria-label="文件预览" hidden>
             <header><svg><use href="#i-files"/></svg><strong id="preview-title"></strong>
+              <button id="preview-curve" class="icon" title="查看训练曲线" aria-label="查看训练曲线" hidden><svg><use href="#i-chart"/></svg></button>
               <button id="preview-full" class="icon" title="放大预览与下载" aria-label="放大预览与下载"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
               <button id="preview-refresh" class="icon" title="重新加载" aria-label="重新加载"><svg><use href="#i-refresh"/></svg></button>
               <button id="close-preview" class="icon" title="关闭预览" aria-label="关闭预览"><svg><use href="#i-close"/></svg></button>

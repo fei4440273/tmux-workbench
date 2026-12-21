@@ -75,6 +75,30 @@ class Client:
         return self.call("POST", SESSIONS, {"name": name})["session"]["id"]
 
     @contextmanager
+    def upload(self, session, path, name, size, *, csrf=None):
+        ws = websocket.create_connection(
+            f"ws://127.0.0.1:{self.port}/upload", cookie=self.cookie, origin=self.origin,
+            timeout=15, http_no_proxy=["127.0.0.1"]
+        )
+        try:
+            ws.send(json.dumps(dict(session=session, path=str(path), name=name, size=size,
+                                    csrf=self.csrf if csrf is None else csrf)))
+            yield ws
+        finally:
+            ws.close()
+
+    def send_file(self, session, path, name, data):
+        with self.upload(session, path, name, len(data)) as ws:
+            assert json.loads(ws.recv())["received"] == 0
+            chunk = 256 * 1024
+            for start in range(0, len(data), chunk):
+                ws.send_binary(data[start:start + chunk])
+                assert json.loads(ws.recv())["received"] == min(start + chunk, len(data))
+            ws.send("finish")
+            result = json.loads(ws.recv())
+            assert result["done"] and result["name"] == name and result["size"] == len(data)
+
+    @contextmanager
     def terminal(self, sid, *, aris=False):
         kind = "aris-terminal" if aris else "terminal"
         query = urlencode(dict(role=sid, csrf=self.csrf, cols=150, rows=36) if aris else
@@ -125,6 +149,55 @@ def closed(ws):
         except websocket.WebSocketConnectionClosedException:
             return
     raise AssertionError("WebSocket still open after revocation")
+
+
+def uploads_clean(folder, expected):
+    # A disconnected upload worker needs time to remove its temporary file.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if {p.name for p in folder.iterdir()} == expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"Unexpected upload files: {sorted(p.name for p in folder.iterdir())}")
+
+
+def check_uploads(admin, sid, home):
+    folder = home / "项目 01"
+    folder.mkdir()
+    (folder / "link").symlink_to(home, target_is_directory=True)
+    admin.send_file(sid, folder, "empty.txt", b"")
+    assert (folder / "empty.txt").read_bytes() == b""
+    for change in (dict(csrf="invalid"), dict(name=""), dict(name=".hidden"), dict(name="../escape.txt"),
+                   dict(path=folder / "link"), dict(path=home.parent),
+                   dict(name="empty.txt"), dict(size=2 * 1024**3 + 1)):
+        meta = dict(session=sid, path=folder, name="case.txt", size=1)
+        with admin.upload(**(meta | change)) as ws:
+            assert json.loads(ws.recv()).get("error"), change
+    for data in (b"a", b"abc", b"x" * (256 * 1024 + 1)):
+        with admin.upload(sid, folder, "invalid.bin", 2) as ws:
+            assert json.loads(ws.recv())["received"] == 0
+            ws.send_binary(data)
+            if len(data) < 2:
+                assert json.loads(ws.recv())["received"] == len(data)
+                ws.send("finish")
+            assert json.loads(ws.recv()).get("error")
+    # A complete byte stream without an explicit finish is still a cancellation.
+    with admin.upload(sid, folder, "cancelled.bin", 3) as ws:
+        assert json.loads(ws.recv())["received"] == 0
+        ws.send_binary(b"abc")
+        assert json.loads(ws.recv())["received"] == 3
+        assert not (folder / "cancelled.bin").exists()
+    # A file created after the preflight check must never be overwritten.
+    with admin.upload(sid, folder, "race.txt", 1) as ws:
+        assert json.loads(ws.recv())["received"] == 0
+        ws.send_binary(b"x")
+        assert json.loads(ws.recv())["received"] == 1
+        (folder / "race.txt").write_bytes(b"original")
+        ws.send("finish")
+        assert json.loads(ws.recv()).get("error")
+        assert (folder / "race.txt").read_bytes() == b"original"
+    uploads_clean(folder, {"link", "empty.txt", "race.txt"})
+    print("Upload limits, CSRF, directory boundaries, cancellation and collision checks passed", flush=True)
 
 
 def docker(*args):
@@ -219,6 +292,12 @@ def exercise(server, env, pidfile, admin_pass, network):
         alice.create("private")
         assert set(alice.sessions()) == {"shared", "private"}
         assert set(admin.sessions()) == set(bob.sessions()) == {"shared"}
+        check_uploads(admin, admin_sid, Path(env["HOME"]))
+        for client, names in [(admin, {"admin", "alice", "bob"}),(alice, {"alice"}),(bob, {"bob"})]:
+            report = client.call("GET", "resources")
+            assert {row["username"] for row in report["users"]} == names
+            assert report["cores"] > 0 and report["memory"] > 0 and report["disk"] > 0
+        print("Account visibility and resource metrics passed", flush=True)
         with admin.terminal(admin_sid) as host, alice.terminal(alice_sid) as wa, bob.terminal(bob_sid) as wb:
             shell_check(host, 'echo admin > "$HOME/marker"')
             shell_check(wa, 'test "$(id -u)" != 0 && test ! -e "$HOME/marker" && echo alice > "$HOME/marker"')
@@ -229,6 +308,9 @@ def exercise(server, env, pidfile, admin_pass, network):
                 listing = client.call("POST", "documents", dict(session=sid))
                 assert listing["path"] == "/home/phl"
                 folder = Path(env["WB_WORKSPACE_ROOT"]) / f"{name}-{users[name]['id']}"
+                binary = bytes(range(256)) * 1024 + name.encode()
+                client.send_file(sid, listing["path"], "本地 数据.bin", binary)
+                assert (folder / "本地 数据.bin").read_bytes() == binary
                 payload = name.encode() * 380000
                 (folder / "结果.txt").write_bytes(payload)
                 query = dict(session=sid, path="结果.txt")
@@ -265,7 +347,9 @@ def exercise(server, env, pidfile, admin_pass, network):
                 assert state["mode"] == "shell" and state["workspace"]["path"] == project
                 with user.terminal("main", aris=True) as aris:
                     shell_check(aris, f"""test "$PWD" = '{project}' && echo {name} > data.md""")
+                user.send_file("aris", project, "上传.md", name.encode())
             for user, name in ((alice, "alice"), (bob, "bob")):
+                assert user.call("GET", "aris/file?" + urlencode({"path": "上传.md"}))["text"] == name
                 assert user.call("GET", "aris/file?path=data.md")["text"].strip() == name
                 report = user.call("POST", "documents", dict(session="aris", path="data.md"))
                 assert base64.b64decode(report["data"]).decode().strip() == name
@@ -273,7 +357,16 @@ def exercise(server, env, pidfile, admin_pass, network):
                 assert user.call("GET", "aris")["recent"] == [project]
                 assert "shared" in user.sessions()
             print("Two independent ARIS projects with the same path and name passed", flush=True)
-            admin.call("POST", a + "/logout", {})
+            upload_folder = Path(env["WB_WORKSPACE_ROOT"]) / f"alice-{users['alice']['id']}" / "pending"
+            upload_folder.mkdir()
+            with alice.upload(alice_sid, "/home/phl/pending", "revoked.txt", 2) as ws:
+                assert json.loads(ws.recv())["received"] == 0
+                ws.send_binary(b"x")
+                assert json.loads(ws.recv())["received"] == 1
+                admin.call("POST", a + "/logout", {})
+                closed(ws)
+            uploads_clean(upload_folder, set())
+            print("Isolated terminal and ARIS uploads, binary chunks and logout cleanup passed", flush=True)
             closed(wa)
             alice.call("GET", "me", expected=(401,))
             alice = Client(port).login("alice", alice_pass)

@@ -29,14 +29,97 @@ async function chooseTheme(page, theme) {
   await page.waitForSelector('#theme-dialog', { state:'hidden' });
 }
 
+async function checkThemes(page) {
+  const dark = ['mint', 'ocean', 'dusk', 'forest', 'amber', 'graphite'];
+  const light = ['glacier', 'rose', 'sage', 'lilac', 'apricot', 'paper'];
+  const dialog = page.locator('#theme-dialog');
+  await page.click('#theme-button');
+  const choices = await dialog.locator('[data-theme-choice]').evaluateAll(cards => cards.map(c => c.dataset.themeChoice));
+  assert.deepEqual(choices.sort(), [...dark, ...light].sort());
+  for (const key of [...dark, ...light]) {
+    await dialog.locator('[data-theme-choice="' + key + '"]').click();
+    const active = await page.evaluate(() => {
+      const root = document.documentElement;
+      const css = getComputedStyle(root);
+      const { background, foreground, cursor } = terminal.options.theme;
+      const selected = document.querySelectorAll('#theme-dialog [data-theme-choice][aria-pressed=true]');
+      return {
+        theme:root.dataset.theme, scheme:css.colorScheme,
+        selected:Array.from(selected, card => card.dataset.themeChoice),
+        palette:[background, foreground, cursor],
+        expected:['--terminal', '--ink', '--mint'].map(name => css.getPropertyValue(name).trim()),
+      };
+    });
+    assert.equal(active.theme, key);
+    assert.deepEqual(active.selected, [key]);
+    assert.equal(active.scheme, light.includes(key) ? 'light' : 'dark', key);
+    assert.deepEqual(active.palette, active.expected, key);
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state:'hidden' });
+}
+
+async function checkResume(page, root) {
+  const result=await page.evaluate(async path=>{
+    const bytes=new Uint8Array(11*1024*1024+3);
+    bytes.fill(61);
+    const file=new File([bytes],'result.bin',{lastModified:222222});
+    const meta={session:selected.id,csrf,path,file,relative:'foo/子目录'};
+    const Base=window.WebSocket;
+    let ws;
+    window.WebSocket=class extends Base { constructor(url){ super(url); if (url.pathname==='/upload') ws=this; }};
+    let stopped=false;
+    try {await WorkbenchUpload.send({...meta,onProgress(n){if(n>3*1024*1024 && !stopped){ stopped=true; ws.close(); }}});} catch {}
+    window.WebSocket=Base;
+    await new Promise(r=>setTimeout(r,500));
+    let first;
+    await WorkbenchUpload.send({...meta,onProgress(n){if(first===undefined) first=n;}});
+    return {first,stopped};
+  },root);
+  assert(result.stopped && result.first>0,JSON.stringify(result));
+  assert.deepEqual(fs.readFileSync(path.join(root,'foo','子目录','result.bin')),Buffer.alloc(11*1024*1024+3,61));
+  console.log('Resumed uploaded bytes verified',result.first);
+}
+
+async function checkUploads(page, project) {
+  const folder = path.join(project, '本地 数据');
+  fs.mkdirSync(folder);
+  await page.click('#documents-button');
+  await page.click('[data-filename="本地 数据"]');
+  await page.waitForSelector('#document-upload');
+  assert.equal(await page.inputValue('#document-path'), folder);
+  await page.fill('#document-path', project);
+  assert(await page.isDisabled('#document-upload'), 'An unconfirmed path must not accept uploads');
+  await page.fill('#document-path', folder);
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#document-upload')]);
+  assert(chooser.isMultiple());
+  const payload = Buffer.alloc(1024 * 1024 + 17, Buffer.from([0, 13, 255, 10, 42]));
+  await chooser.setFiles([
+    { name:'模型 01.bin', mimeType:'application/octet-stream', buffer:payload },
+    { name:'空白.txt', mimeType:'text/plain', buffer:Buffer.alloc(0) },
+  ]);
+  await page.waitForSelector('[data-filename="模型 01.bin"]');
+  await page.waitForSelector('[data-filename="空白.txt"]');
+  assert.deepEqual(fs.readFileSync(path.join(folder, '模型 01.bin')), payload);
+  assert.equal(fs.statSync(path.join(folder, '空白.txt')).size, 0);
+
+  await page.setInputFiles('#document-files', {
+    name:'模型 01.bin', mimeType:'application/octet-stream', buffer:Buffer.from('replacement'),
+  });
+  await page.locator('#document-upload-status').filter({ hasText:'失败' }).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(folder, '模型 01.bin')), payload);
+  await page.click('#document-close');
+  console.log('Multi-file upload to a subdirectory, binary content, empty files and duplicate protection passed');
+}
+
 async function exercise(page, origin, password, root) {
   const errors = [], sockets = [];
-  page.setDefaultTimeout(8000);
+  page.context().setDefaultTimeout(8000);
   page.on('pageerror', e => errors.push(e.message));
   page.on('websocket', ws => {
     if (new URL(ws.url()).pathname === '/terminal') sockets.push(ws);
   });
-  await page.route(/^https?:/, route => new URL(route.request().url()).origin === origin
+  await page.context().route(/^https?:/, route => new URL(route.request().url()).origin === origin
     ? route.continue() : route.abort());
   await page.goto(origin);
   await page.fill('#username', 'admin');
@@ -48,7 +131,7 @@ async function exercise(page, origin, password, root) {
   await page.waitForFunction(() => terminal?.modes.mouseTrackingMode !== 'none' && socket?.readyState === WebSocket.OPEN);
 
   const before = await page.evaluate(() => terminal.options.theme.background);
-  await chooseTheme(page, 'paper');
+  await checkThemes(page);
   assert.notEqual(await page.evaluate(() => terminal.options.theme.background), before);
   assert.equal(sockets.length, 1);
   assert(!sockets[0].isClosed(), 'Theme switch disconnected tmux');
@@ -127,17 +210,43 @@ async function exercise(page, origin, password, root) {
   await page.click('#document-close');
   await dialog.waitFor({ state:'hidden' });
   console.log('CLI link, Markdown, byte-exact download, image preview and static HTML passed');
+  await checkUploads(page, project);
+  await checkResume(page, project);
 
   const launch = await post('aris/start', { mode:'shell', path:project });
   assert(launch.ok(), 'Could not start the temporary ARIS project');
-  await page.goto(origin + '/superaris');
-  await page.waitForSelector('#term-main .xterm-screen');
-  assert.equal(await page.getAttribute('html', 'data-theme'), 'paper');
-  await chooseTheme(page, 'ocean');
-  await page.click('#files [data-path="chart.png"]');
-  await page.waitForFunction(() => document.querySelector('#document-view img')?.naturalWidth === 1);
-  await page.click('#document-close');
-  await page.goto(origin);
+  const aris = await page.context().newPage();
+  aris.on('pageerror', e => errors.push(e.message));
+  await aris.goto(origin + '/superaris');
+  await aris.waitForSelector('#term-main .xterm-screen');
+  assert.equal(await aris.getAttribute('html', 'data-theme'), 'paper');
+  await chooseTheme(page, 'rose');
+  await aris.waitForSelector('html[data-theme="rose"]');
+  assert(await aris.evaluate(() => {
+    const background = getComputedStyle(document.documentElement).getPropertyValue('--terminal').trim();
+    return clients.size > 0 && [...clients.values()].every(c => c.term.options.theme.background === background);
+  }));
+  await aris.click('#files [data-path="chart.png"]');
+  await aris.waitForFunction(() => document.querySelector('#document-view img')?.naturalWidth === 1);
+  await aris.click('#document-close');
+  await aris.click('#documents-button');
+  await aris.waitForSelector('[data-filename="报告.md"]');
+  await aris.locator('#document-view').evaluate(view => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['# 研究笔记'], '本地记录.md', { type:'text/markdown' }));
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      view.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles:true, cancelable:true }));
+    }
+  });
+  await aris.waitForSelector('[data-filename="本地记录.md"]');
+  assert.equal(fs.readFileSync(path.join(project, '本地记录.md'), 'utf8'), '# 研究笔记');
+  await aris.click('#document-close');
+  await aris.waitForSelector('#files [data-path="本地记录.md"]');
+  console.log('SuperARIS file drop and automatic project list refresh passed');
+  await chooseTheme(aris, 'ocean');
+  await page.waitForSelector('html[data-theme="ocean"]');
+  await aris.close();
+  await page.reload();
   await page.waitForSelector('#workspace');
   assert.equal(await page.getAttribute('html', 'data-theme'), 'ocean');
   assert.deepEqual(errors, []);
@@ -173,7 +282,8 @@ async function main() {
       executablePath:process.env.CHROME || '/usr/bin/google-chrome', env,
       args:['--no-proxy-server', '--disable-background-networking'],
     });
-    await exercise(await browser.newPage(), 'http://127.0.0.1:' + env.WB_PORT, password, env.WB_ROOT);
+    const context = await browser.newContext();
+    await exercise(await context.newPage(), 'http://127.0.0.1:' + env.WB_PORT, password, env.WB_ROOT);
   } finally {
     await browser?.close();
     if (server && server.exitCode === null && !server.signalCode) {

@@ -74,6 +74,24 @@
       Number(b.active) - Number(a.active) || Number(b.pending_unknown) - Number(a.pending_unknown));
     const heading = (data.project?.name || '项目') + ' · 显示最近保存的记录，在线状态请查看终端';
     panel.append(hint(heading));
+    const roles = data.roles || [];
+    const counts = [
+      ['角色已完成', roles.filter(r => r.recorded_status === 'done').length, roles.length],
+      ['任务已回报', tasks.filter(t => t.reports?.length).length, tasks.length],
+      ['任务等待中', tasks.filter(t => t.active).length, tasks.length],
+      ['角色需关注', roles.filter(r => r.pending_unknown || r.recorded_status === 'blocked').length, roles.length]
+    ];
+    if (tasks.length || roles.length) {
+      const summary = node('div', 'ar-stats');
+      for (const [title, count, total] of counts) {
+        const bar = node('progress');
+        bar.max = total || 1;
+        bar.value = count;
+        bar.setAttribute('aria-label', title);
+        summary.append(node('div', '', hint(title), node('strong', '', total ? count + ' / ' + total : '—'), bar));
+      }
+      panel.append(summary);
+    }
     if (data.roles?.length) panel.append(node('div', 'ar-roles', ...data.roles.map(roleCard)));
     const filters = node('div', 'ar-line', node('h3', '', '协作任务'));
     panel.append(filters);

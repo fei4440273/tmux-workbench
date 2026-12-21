@@ -9,6 +9,6 @@ mkdir "$dest"
 mkdir -p "$dest"/{integration/runtime,webapp}
 cp -a integration/runtime/gpu-check.py "$dest/integration/runtime/"
 cp -a bin config host-v1 runtime "$dest/"
-cp -a webapp/vendor webapp/{server,accounts,workspaces,aris_layout}.py "$dest/webapp/"
+cp -a webapp/vendor webapp/{server,accounts,workspaces,aris_layout,file_ops,research_lab}.py "$dest/webapp/"
 cp -a integration/{host-wizard.py,tmux-web.conf} "$dest/integration/"
 chmod -R a+rX "$dest"

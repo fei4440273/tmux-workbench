@@ -38,6 +38,7 @@ function setFontSize(size) {
   try { localStorage.setItem(`tmux-font-size-${user.id}`, terminalFontSize); } catch {}
   updateFontControls();
   if (terminal) terminal.options.fontSize = terminalFontSize;
+  WBPanes.style();
   requestAnimationFrame(fitTerminal);
 }
 function expandTerminal(expanded) {
@@ -46,7 +47,7 @@ function expandTerminal(expanded) {
   $('expand-terminal').title = expanded ? '退出专注模式 (Esc)' : '专注模式';
   $('expand-terminal').setAttribute('aria-label', $('expand-terminal').title);
   $('expand-terminal').setAttribute('aria-pressed', String(expanded));
-  requestAnimationFrame(() => { fitTerminal(); terminal?.focus(); });
+  requestAnimationFrame(() => { fitTerminal(); WBPanes.current()?.focus(); });
 }
 
 function toast(message, error = false) {
@@ -277,6 +278,7 @@ async function showAuth() {
   }
   $('search').value = '';
   $('create-form').reset();
+  WBPanes.reset();
   expandTerminal(false);
   disconnect();
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
@@ -285,6 +287,7 @@ async function showAuth() {
   if (terminal) { terminal.dispose(); terminal = null; }
   fitAddon = null;
   user = null;
+  WB.stop();
   WorkbenchTheme.activate(null);
   csrf = '';
   selected = null;
@@ -311,9 +314,11 @@ async function showWorkspace(data) {
   user = data.user;
   WorkbenchTheme.activate(user.id, () => {
     if (terminal) terminal.options.theme = WorkbenchTheme.terminal();
+    WBPanes.style();
   });
   trustedSession = !!data.trusted;
   csrf = data.csrf;
+  WB.start(data.user);
   terminalFontSize = loadFontSize();
   updateFontControls();
   $('toast').hidden = true;
@@ -360,6 +365,7 @@ async function switchTarget(id) {
   currentTarget = target;
   polling = null;
   try { localStorage.setItem(`tmux-target-${user.id}`, id); } catch {}
+  WBPanes.reset();
   expandTerminal(false);
   disconnect();
   if (terminal) { terminal.dispose(); terminal = null; }
@@ -424,6 +430,7 @@ async function refreshSessions(initial = false) {
       $('empty-title').textContent = '还没有会话';
       $('empty-description').textContent = '创建第一个终端会话，断开后也能随时回来。';
     }
+    if (changed) WBPanes.sync();
     if (initial) fitTerminal();
   } catch (error) {
     if (user && context === workspaceGeneration) {
@@ -455,6 +462,7 @@ function renderSessions() {
         const item = sessions.find(s => s.key === button.dataset.key);
         if (!item) return;
         syncSidebar(false);
+        if (WBPanes.focusIfOpen(item.key)) return;
         selectSession(item);
         terminal?.focus();
       });
@@ -486,12 +494,12 @@ function updateHeading() {
   $('current-meta').textContent = `${selected.windows} 个窗口 · ${new Date(selected.created * 1000).toLocaleDateString('zh-CN')} 创建`;
   document.title = selected.name + ' · tmux 工作台';
 }
-window.WorkbenchKeys.install(() => user && selected ? terminal : null, toast);
-function openDocument(path = '') {
+window.WorkbenchKeys.install(() => user && selected ? WBPanes.current() : null, toast);
+function openDocument(path = '', session = WBPanes.active()?.session || selected?.id) {
   if (!selected || !user) return;
-  const session = selected.id;
   closePopups();
-  WorkbenchDocuments.open(body => api('/api/documents', {method:'POST', quiet:true, body:{...body, session}}), path);
+  WorkbenchDocuments.open(body => api('/api/documents', {method:'POST', quiet:true, body:{...body, session}}),
+    path, {session, csrf});
 }
 $('documents-button').onclick = () => openDocument();
 function selectSession(session) {
@@ -499,6 +507,7 @@ function selectSession(session) {
   disconnect();
   if (terminal) { terminal.dispose(); terminal = null; }
   selected = session;
+  WBPanes.sync();
   $('session-actions').hidden = false;
   saveSelection(session.id);
   $('empty-state').hidden = true;
@@ -515,8 +524,9 @@ function selectSession(session) {
   fitAddon = new FitAddon.FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open($('terminal'));
+  WB.watch(terminal, session.id, session.name);
   window.WorkbenchScroll.attach(terminal);
-  DocumentLinks.attach(terminal, openDocument);
+  DocumentLinks.attach(terminal,path => openDocument(path,session.id));
   terminal.onData(data => send({ type: 'input', data }));
   terminal.onBinary(data => send({ type: 'input', data }));
   terminal.onResize(({ cols, rows }) => { $('terminal-size').textContent = `${cols} × ${rows}`; send({ type: 'resize', cols, rows }); });
@@ -567,7 +577,7 @@ function connect(attempt = 0) {
     setStatus('已连接', true);
     fitTerminal();
     send({ type: 'resize', cols: term.cols, rows: term.rows });
-    if (!document.querySelector('dialog[open]') && !document.activeElement.closest('.popup, .sidebar input')) term.focus();
+    if (!WBPanes.active() && !document.querySelector('dialog[open]') && !document.activeElement.closest('.popup, .sidebar input')) term.focus();
     // Refresh other viewers' counts once tmux has attached to the new pane.
     setTimeout(() => { if (current === generation) refreshSessions(); }, 250);
   });
